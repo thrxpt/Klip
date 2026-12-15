@@ -49,6 +49,7 @@ final class AppModel {
     private(set) var launchAtLogin: Bool = false
 
     private let selectionConverter = SelectionConverter()
+    private let popup = ConversionPopupController()
     private var engine: LiveEngine?
     private var effectsTask: Task<Void, Never>?
 
@@ -178,6 +179,17 @@ final class AppModel {
         refreshPassiveStatus()
     }
 
+    func previewPopup() {
+        let sample = FixSummary(
+            original: "l;ylfu",
+            replacement: "สวัสดี",
+            sourceLayout: .latinQWERTY,
+            targetLayout: settings.value.layoutPair.thai,
+            origin: .auto
+        )
+        popup.show(sample, hotkeyDisplay: settings.value.convertHotkey.displayString)
+    }
+
     func toggleManualOnlyForFrontmostApp() {
         guard let app = frontmostApps.lastExternalApp ?? frontmostApps.current,
               let bundleID = app.bundleID,
@@ -224,8 +236,25 @@ final class AppModel {
                 appName: appName
             )
             switch outcome {
-            case .convertedViaAX(let summary), .convertedViaPaste(let summary):
+            case .convertedViaAX(let summary):
                 history.recordSelection(summary)
+                if settings.value.showConversionPopup && !isRunningUnderTests {
+                    popup.show(summary, hotkeyDisplay: settings.value.convertHotkey.displayString)
+                }
+                if settings.value.switchInputSourceAfterFix, let targetLayout {
+                    _ = inputSources.select(targetLayout)
+                }
+            case .convertedViaCaretAX(let summary), .convertedViaPaste(let summary):
+                history.recordSelection(summary)
+                engine?.seedPastedConversion(
+                    original: summary.original,
+                    replacement: summary.replacement,
+                    sourceLayout: summary.sourceLayout,
+                    targetLayout: summary.targetLayout
+                )
+                if settings.value.showConversionPopup && !isRunningUnderTests {
+                    popup.show(summary, hotkeyDisplay: settings.value.convertHotkey.displayString)
+                }
                 if settings.value.switchInputSourceAfterFix, let targetLayout {
                     _ = inputSources.select(targetLayout)
                 }
@@ -235,10 +264,16 @@ final class AppModel {
 
         case .report(let report):
             history.record(report, frontmostAppName: frontmostApps.current?.name)
-            if case .suspended(let reason) = report {
+            switch report {
+            case .autoFixed(let summary), .manualConverted(let summary), .reverted(let summary):
+                if settings.value.showConversionPopup && !isRunningUnderTests {
+                    popup.show(summary, hotkeyDisplay: settings.value.convertHotkey.displayString)
+                }
+                if engine != nil {
+                    refreshPassiveStatus()
+                }
+            case .suspended(let reason):
                 status = .suspended(reason)
-            } else if engine != nil {
-                refreshPassiveStatus()
             }
         }
     }

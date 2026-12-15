@@ -79,6 +79,18 @@ struct GeneralSettingsView: View {
                     get: { model.settings.value.revertOnBackspace },
                     set: { enabled in model.settings.mutate { $0.revertOnBackspace = enabled } }
                 ))
+
+                HStack {
+                    Toggle("Show pop-up notification when converting", isOn: Binding(
+                        get: { model.settings.value.showConversionPopup },
+                        set: { enabled in model.settings.mutate { $0.showConversionPopup = enabled } }
+                    ))
+                    Spacer()
+                    Button("Test") {
+                        model.previewPopup()
+                    }
+                    .controlSize(.small)
+                }
             }
 
             Section("Keyboard Layout Pair") {

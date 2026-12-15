@@ -1,0 +1,179 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class ConversionPopupController {
+    private var panel: NSPanel?
+    private var hostingView: NSHostingView<ConversionPopupView>?
+    private var dismissTask: Task<Void, Never>?
+
+    func show(_ summary: FixSummary, hotkeyDisplay: String) {
+        dismissTask?.cancel()
+
+        let content = ConversionPopupView(summary: summary, hotkeyDisplay: hotkeyDisplay)
+        let panel = ensurePanel(rootView: content)
+
+        if let hostingView {
+            hostingView.rootView = content
+            hostingView.layoutSubtreeIfNeeded()
+        }
+
+        let targetSize = hostingView?.fittingSize ?? NSSize(width: 280, height: 54)
+        let screen = activeScreen()
+        let origin = panelOrigin(for: targetSize, on: screen)
+        panel.setFrame(NSRect(origin: origin, size: targetSize), display: true)
+
+        if !panel.isVisible {
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+        } else {
+            panel.orderFrontRegardless()
+        }
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.12
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+        }
+
+        dismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1800))
+            guard !Task.isCancelled, let self, let panel = self.panel else { return }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.22
+                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                panel.animator().alphaValue = 0
+            }, completionHandler: {
+                MainActor.assumeIsolated {
+                    if self.dismissTask?.isCancelled == false || self.dismissTask == nil {
+                        panel.orderOut(nil)
+                    }
+                }
+            })
+        }
+    }
+
+    private func ensurePanel(rootView: ConversionPopupView) -> NSPanel {
+        if let panel {
+            return panel
+        }
+        let hosting = NSHostingView(rootView: rootView)
+        let newPanel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 280, height: 54),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        newPanel.isFloatingPanel = true
+        newPanel.becomesKeyOnlyIfNeeded = true
+        newPanel.level = .statusBar
+        // Never intercept clicks or keyboard focus while the user is typing.
+        newPanel.ignoresMouseEvents = true
+        newPanel.hidesOnDeactivate = false
+        newPanel.isOpaque = false
+        newPanel.backgroundColor = .clear
+        newPanel.hasShadow = true
+        newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        newPanel.contentView = hosting
+
+        self.hostingView = hosting
+        self.panel = newPanel
+        return newPanel
+    }
+
+    private func activeScreen() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
+    }
+
+    private func panelOrigin(for size: NSSize, on screen: NSScreen?) -> NSPoint {
+        guard let visible = screen?.visibleFrame else {
+            return NSPoint(x: 200, y: 600)
+        }
+        let x = visible.midX - (size.width / 2)
+        let y = visible.maxY - size.height - 18
+        return NSPoint(x: x, y: y)
+    }
+}
+
+private struct ConversionPopupView: View {
+    let summary: FixSummary
+    let hotkeyDisplay: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: iconName)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(iconColor)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(truncated(summary.original))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    Text(summary.reverted ? "↩" : "→")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.tertiary)
+
+                    Text(truncated(summary.replacement))
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text(summary.targetLayout.script == .thai ? "TH" : "EN")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(iconColor.opacity(0.18), in: Capsule())
+                        .foregroundStyle(iconColor)
+                }
+                .font(.system(size: 13))
+
+                Text(subtitleText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 420)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(.primary.opacity(0.14), lineWidth: 0.5)
+        )
+    }
+
+    private var iconName: String {
+        if summary.reverted {
+            return "arrow.uturn.backward.circle.fill"
+        }
+        return summary.origin == .auto ? "arrow.left.arrow.right.circle.fill" : "keyboard"
+    }
+
+    private var iconColor: Color {
+        if summary.reverted {
+            return .orange
+        }
+        return summary.origin == .auto ? .green : .accentColor
+    }
+
+    private var subtitleText: String {
+        if summary.reverted {
+            return "คืนค่าเดิม · \(hotkeyDisplay) สลับอีกครั้ง"
+        }
+        if summary.origin == .auto {
+            return "เปลี่ยนภาษาอัตโนมัติ · \(hotkeyDisplay) สลับกลับ"
+        }
+        return "สลับภาษา · \(hotkeyDisplay) สลับกลับ"
+    }
+
+    private func truncated(_ text: String) -> String {
+        let singleLine = text.replacingOccurrences(of: "\n", with: " ")
+        if singleLine.count <= 22 {
+            return singleLine
+        }
+        return String(singleLine.prefix(21)) + "…"
+    }
+}
