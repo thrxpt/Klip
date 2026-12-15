@@ -4,6 +4,8 @@ import SwiftUI
 struct MenuBarContentView: View {
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openSettings) private var openSettings
+    @State private var shortcutMonitor: Any?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -36,6 +38,10 @@ struct MenuBarContentView: View {
         .frame(width: 300)
         .onAppear {
             model.refreshOnMenuBarOpen()
+            installShortcutMonitor()
+        }
+        .onDisappear {
+            removeShortcutMonitor()
         }
     }
 
@@ -230,14 +236,14 @@ struct MenuBarContentView: View {
 
     private var footerActions: some View {
         HStack {
-            SettingsLink {
+            Button {
+                openSettingsWindow()
+            } label: {
                 Label("Settings…", systemImage: "gearshape")
             }
-            .simultaneousGesture(TapGesture().onEnded {
-                dismiss()
-                NSApp.activate(ignoringOtherApps: true)
-            })
             .controlSize(.small)
+            .help("Settings (⌘,)")
+            .keyboardShortcut(",", modifiers: .command)
 
             Spacer()
 
@@ -245,6 +251,43 @@ struct MenuBarContentView: View {
                 NSApplication.shared.terminate(nil)
             }
             .controlSize(.small)
+            .help("Quit Klip (⌘Q)")
+            .keyboardShortcut("q", modifiers: .command)
+        }
+    }
+
+    private func openSettingsWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        openSettings()
+        dismiss()
+    }
+
+    private func installShortcutMonitor() {
+        removeShortcutMonitor()
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let mods = event.modifierFlags
+                .intersection(.deviceIndependentFlagsMask)
+                .intersection([.command, .option, .control, .shift])
+            guard mods == .command else { return event }
+
+            // Match physical keyCodes so ⌘, (43) and ⌘Q (12) work even while macOS is on a Thai keyboard layout.
+            switch event.keyCode {
+            case 43:
+                openSettingsWindow()
+                return nil
+            case 12:
+                NSApplication.shared.terminate(nil)
+                return nil
+            default:
+                return event
+            }
+        }
+    }
+
+    private func removeShortcutMonitor() {
+        if let shortcutMonitor {
+            NSEvent.removeMonitor(shortcutMonitor)
+            self.shortcutMonitor = nil
         }
     }
 }
