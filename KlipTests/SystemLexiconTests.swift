@@ -76,5 +76,102 @@ struct SystemLexiconTests {
         #expect(store2.value.layoutPair == .pattaChote)
         #expect(store2.value.ignoreList.contains("l;ylfu"))
         #expect(store2.value.automation(for: "com.example.App") == .off)
+
+        let freshDefaults = try #require(UserDefaults(suiteName: "klip.defaults.\(UUID().uuidString)"))
+        let freshStore = SettingsStore(defaults: freshDefaults)
+        #expect(freshStore.value.instantAutoFix == true)
+        #expect(freshStore.value.convertHotkey == .shiftBackspace)
+    }
+
+    @Test func realLexiconInstantMidWordKeyByKeyPositives() {
+        let det = realDetector
+
+        let cases: [(input: String, layout: LayoutID, expected: String)] = [
+            ("l;ylfu", .latinQWERTY, "สวัสดี"),
+            ("แนพพำแะ", .thaiKedmanee, "correct"),
+            ("้ำสสน", .thaiKedmanee, "hello"),
+            ("ไนพสก", .thaiKedmanee, "world"),
+            ("\"นพสก", .thaiKedmanee, "World"),
+            ("8iy[", .latinQWERTY, "ครับ"),
+            ("g-hk.0", .latinQWERTY, "เข้าใจ"),
+            ("w,j", .latinQWERTY, "ไม่"),
+            ("c]h;", .latinQWERTY, "แล้ว"),
+            ("พำฟแะ", .thaiKedmanee, "react"),
+        ]
+
+        for item in cases {
+            var session = TypingSession(detector: det, settings: .default)
+            var activeLayout = item.layout
+            let keys = TypedKey.typing(item.input, on: item.layout)
+            #expect(keys.count == item.input.unicodeScalars.count)
+
+            var screenScalars: [Unicode.Scalar] = []
+            var didAutoFix = false
+
+            for key in keys {
+                let currentLayout = KeyboardLayout.named(activeLayout)
+                let produced = currentLayout.scalar(for: key.stroke)
+                let ctx = InputContext(automation: .auto, secureInput: false, activeLayout: activeLayout)
+                let resp = session.handle(.key(TypedKey(stroke: key.stroke, produced: produced)), in: ctx)
+
+                if resp.disposition == .pass, let produced {
+                    screenScalars.append(produced)
+                }
+                for step in resp.output {
+                    switch step {
+                    case .deleteBackward(let count):
+                        screenScalars.removeLast(min(count, screenScalars.count))
+                    case .insertText(let text):
+                        screenScalars.append(contentsOf: text.unicodeScalars)
+                    case .pressDelimiter(let delimiter):
+                        if let text = delimiter.insertedText {
+                            screenScalars.append(contentsOf: text.unicodeScalars)
+                        }
+                    }
+                }
+                for effect in resp.sideEffects {
+                    if case .selectInputSource(let nextLayout) = effect {
+                        activeLayout = nextLayout
+                    }
+                    if case .report(.autoFixed) = effect {
+                        didAutoFix = true
+                    }
+                }
+            }
+
+            let screenText = String(String.UnicodeScalarView(screenScalars))
+            #expect(didAutoFix, "Expected instant mid-word fix for \(item.input)")
+            #expect(screenText == item.expected, "Expected '\(item.expected)' on screen for '\(item.input)', got '\(screenText)'")
+        }
+    }
+
+    @Test func realLexiconZeroMidWordFalsePositivesKeyByKey() {
+        let det = realDetector
+
+        let englishWords = [
+            "about", "another", "different", "depend", "global", "google",
+            "little", "option", "sound", "write", "morning", "local",
+            "don't", "e-mail", "yes/no", "foo_bar", "https://apple.com",
+        ]
+        for word in englishWords {
+            var session = TypingSession(detector: det, settings: .default)
+            let ctx = InputContext(automation: .auto, secureInput: false, activeLayout: .latinQWERTY)
+            for key in TypedKey.typing(word, on: .latinQWERTY) {
+                let resp = session.handle(.key(key), in: ctx)
+                #expect(resp.disposition == .pass, "False mid-word conversion while typing EN '\(word)'")
+            }
+        }
+
+        let thaiWords = [
+            "กาแฟ", "สวัสดี", "ประเทศไทย", "ทำไม", "พนัน", "กินข้าว",
+        ]
+        for word in thaiWords {
+            var session = TypingSession(detector: det, settings: .default)
+            let ctx = InputContext(automation: .auto, secureInput: false, activeLayout: .thaiKedmanee)
+            for key in TypedKey.typing(word, on: .thaiKedmanee) {
+                let resp = session.handle(.key(key), in: ctx)
+                #expect(resp.disposition == .pass, "False mid-word conversion while typing TH '\(word)'")
+            }
+        }
     }
 }

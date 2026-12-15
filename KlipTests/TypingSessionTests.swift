@@ -16,8 +16,60 @@ struct TypingSessionTests {
         InputContext(automation: automation, secureInput: secure, activeLayout: .latinQWERTY)
     }
 
-    @Test func spaceAutoFixAndBackspaceRevertLearnsIgnore() {
+    @Test func defaultsAreInstantMidWordAndShiftBackspace() {
+        #expect(KlipSettings.default.instantAutoFix == true)
+        #expect(KlipSettings.default.convertHotkey == .shiftBackspace)
+    }
+
+    @Test func instantMidWordAutoFixTriggersBeforeSpaceAndRevertsWithShiftBackspace() {
         var session = TypingSession(detector: testDetector, settings: .default)
+        let ctx = enContext()
+
+        let keys = TypedKey.typing("l;ylfu", on: .latinQWERTY)
+        for key in keys.dropLast() {
+            let resp = session.handle(.key(key), in: ctx)
+            #expect(resp.disposition == .pass)
+        }
+
+        let triggerResp = session.handle(.key(keys.last!), in: ctx)
+        #expect(triggerResp.disposition == .swallow)
+        #expect(triggerResp.output == [.deleteBackward(5), .insertText("สวัสดี")])
+        #expect(triggerResp.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
+
+        // Plain Backspace after an instant fix passes through so normal editing still works.
+        var plainBackspaceSession = session
+        let plainBackspace = plainBackspaceSession.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(plainBackspace.disposition == .pass)
+
+        let revertResp = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(revertResp.disposition == .swallow)
+        #expect(revertResp.output == [.deleteBackward(6), .insertText("l;ylfu")])
+        #expect(revertResp.sideEffects.contains(.selectInputSource(.latinQWERTY)))
+        #expect(revertResp.sideEffects.contains(.learnIgnore("l;ylfu")))
+
+        let reConvert = session.handle(.hotkey, in: ctx)
+        #expect(reConvert.disposition == .swallow)
+        #expect(reConvert.output == [.deleteBackward(6), .insertText("สวัสดี")])
+    }
+
+    @Test func instantMidWordThaiToEnglishConvertsBeforeSpace() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let thaiCtx = InputContext(automation: .auto, secureInput: false, activeLayout: .thaiKedmanee)
+
+        let keys = TypedKey.typing("แนพพำแะ", on: .thaiKedmanee)
+        for key in keys.dropLast() {
+            #expect(session.handle(.key(key), in: thaiCtx).disposition == .pass)
+        }
+        let triggerResp = session.handle(.key(keys.last!), in: thaiCtx)
+        #expect(triggerResp.disposition == .swallow)
+        #expect(triggerResp.output == [.deleteBackward(6), .insertText("correct")])
+        #expect(triggerResp.sideEffects.contains(.selectInputSource(.latinQWERTY)))
+    }
+
+    @Test func spaceAutoFixAndBackspaceRevertLearnsIgnore() {
+        var settings = KlipSettings.default
+        settings.instantAutoFix = false
+        var session = TypingSession(detector: testDetector, settings: settings)
         let ctx = enContext()
 
         for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
@@ -49,7 +101,9 @@ struct TypingSessionTests {
 
     @Test func returnAndTabAutoFixResetToIdleSoBackspaceDoesNotCorrupt() {
         for delimiter in [Delimiter.returnKey, Delimiter.tab] {
-            var session = TypingSession(detector: testDetector, settings: .default)
+            var settings = KlipSettings.default
+            settings.instantAutoFix = false
+            var session = TypingSession(detector: testDetector, settings: settings)
             let ctx = enContext()
 
             for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {

@@ -100,4 +100,49 @@ struct DetectorTests {
         let verdict = det.evaluate(typed, pair: .kedmanee)
         #expect(verdict.decision == .fix(confidence: .low))
     }
+
+    @Test func prefixOrthographyAndMidWordDetectionRules() {
+        #expect(ThaiOrthography.checkPrefix("กาแ").isValid)
+        #expect(!ThaiOrthography.check("กาแ").isValid)
+        #expect(!ThaiOrthography.checkPrefix("แนพพำแะ").isValid)
+        #expect(!ThaiOrthography.checkPrefix("้ำส").isValid)
+
+        let det = detector
+        let validPrefixes = ["don'", "e-", "yes/no", "https://", "foo_bar", "ok,go"]
+        for p in validPrefixes {
+            #expect(LatinOrthography.checkPrefix(p, lexicon: testLexicon).isValid, "Expected valid Latin prefix: \(p)")
+        }
+        let invalidPrefixes = ["l;y", "w,j", "c]h", "8iy[", "g-hk.0"]
+        for p in invalidPrefixes {
+            #expect(!LatinOrthography.checkPrefix(p, lexicon: testLexicon).isValid, "Expected invalid Latin prefix: \(p)")
+        }
+
+        let extraLex = SetLexicon(
+            thai: ["สวัสดี", "ครับ", "เข้าใจ", "เหมือนกัน", "ไม่", "แล้ว", "ฟิน", "หนี", "ไพร", "กำยำ"],
+            latin: ["correct", "world", "hello", "react"]
+        )
+        let midDet = LayoutDetector(lexicon: extraLex, segmenter: WhitespaceSegmenter())
+
+        let immediateFixCases: [(String, LayoutID)] = [
+            ("l;ylfu", .latinQWERTY),
+            ("แนพพำแะ", .thaiKedmanee),
+            ("้ำสสน", .thaiKedmanee),
+            ("ไนพสก", .thaiKedmanee),
+            ("\"นพสก", .thaiKedmanee),
+            ("8iy[", .latinQWERTY),
+            ("g-hk.0", .latinQWERTY),
+            ("gs,nvodyo", .latinQWERTY),
+            ("พำฟแะ", .thaiKedmanee),
+        ]
+        for (input, layout) in immediateFixCases {
+            let word = TypedWord(typing: input, on: layout)!
+            #expect(midDet.evaluateMidWord(word, pair: .kedmanee).decision.shouldFix, "Expected mid-word fix for \(input)")
+        }
+
+        // Non-violating 2-4 char prefixes wait for more keys or delimiter.
+        for (prefix, layout) in [("wx", LayoutID.latinQWERTY), ("abo", .latinQWERTY), ("sou", .latinQWERTY), ("wri", .latinQWERTY), ("depe", .latinQWERTY)] {
+            let word = TypedWord(typing: prefix, on: layout)!
+            #expect(!midDet.evaluateMidWord(word, pair: .kedmanee).decision.shouldFix, "Must wait on prefix \(prefix)")
+        }
+    }
 }
