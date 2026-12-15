@@ -1,2 +1,20 @@
-## User settings
+# macOS
+.DS_Store
+
+# Xcode user state
 xcuserdata/
+*.xcuserstate
+
+# Build & packaging artifacts
+build/
+Build/
+DerivedData/
+.build/
+*.hmap
+*.dSYM
+*.dSYM.zip
+*.xcarchive
+default.profraw
+
+# Local Xcode configuration
+Config/Local.xcconfig

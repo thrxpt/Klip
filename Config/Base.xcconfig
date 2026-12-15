@@ -1,0 +1,3 @@
+// Shared base configuration for Klip.
+// Copy Config/Local.xcconfig.example to Config/Local.xcconfig to set your local signing team.
+#include? "Local.xcconfig"
