@@ -18,10 +18,11 @@ struct TypingSessionTests {
 
     @Test func defaultsAreInstantMidWordAndShiftBackspace() {
         #expect(KlipSettings.default.instantAutoFix == true)
+        #expect(KlipSettings.default.showConversionPopup == true)
         #expect(KlipSettings.default.convertHotkey == .shiftBackspace)
     }
 
-    @Test func instantMidWordAutoFixTriggersBeforeSpaceAndRevertsWithShiftBackspace() {
+    @Test func instantMidWordAutoFixSupportsFourConsecutiveShiftBackspaceToggles() {
         var session = TypingSession(detector: testDetector, settings: .default)
         let ctx = enContext()
 
@@ -41,15 +42,79 @@ struct TypingSessionTests {
         let plainBackspace = plainBackspaceSession.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
         #expect(plainBackspace.disposition == .pass)
 
-        let revertResp = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
-        #expect(revertResp.disposition == .swallow)
-        #expect(revertResp.output == [.deleteBackward(6), .insertText("l;ylfu")])
-        #expect(revertResp.sideEffects.contains(.selectInputSource(.latinQWERTY)))
-        #expect(revertResp.sideEffects.contains(.learnIgnore("l;ylfu")))
+        let toggle1 = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(toggle1.disposition == .swallow)
+        #expect(toggle1.output == [.deleteBackward(6), .insertText("l;ylfu")])
+        #expect(toggle1.sideEffects.contains(.selectInputSource(.latinQWERTY)))
+        #expect(toggle1.sideEffects.contains(.learnIgnore("l;ylfu")))
 
-        let reConvert = session.handle(.hotkey, in: ctx)
-        #expect(reConvert.disposition == .swallow)
-        #expect(reConvert.output == [.deleteBackward(6), .insertText("สวัสดี")])
+        let toggle2 = session.handle(.hotkey, in: ctx)
+        #expect(toggle2.disposition == .swallow)
+        #expect(toggle2.output == [.deleteBackward(6), .insertText("สวัสดี")])
+        #expect(toggle2.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
+
+        let toggle3 = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(toggle3.disposition == .swallow)
+        #expect(toggle3.output == [.deleteBackward(6), .insertText("l;ylfu")])
+        #expect(toggle3.sideEffects.contains(.selectInputSource(.latinQWERTY)))
+        #expect(!toggle3.sideEffects.contains(.learnIgnore("l;ylfu")))
+
+        let toggle4 = session.handle(.hotkey, in: ctx)
+        #expect(toggle4.disposition == .swallow)
+        #expect(toggle4.output == [.deleteBackward(6), .insertText("สวัสดี")])
+        #expect(toggle4.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
+    }
+
+    @Test func instantMidWordFollowedBySpacePreservesRepeatedShiftBackspaceToggle() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            _ = session.handle(.key(key), in: ctx)
+        }
+        let spacePass = session.handle(.delimiter(.space), in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(spacePass.disposition == .pass)
+
+        let toggle1 = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(toggle1.disposition == .swallow)
+        #expect(toggle1.output == [.deleteBackward(7), .insertText("l;ylfu ")])
+        #expect(toggle1.sideEffects.contains(.selectInputSource(.latinQWERTY)))
+
+        let toggle2 = session.handle(.hotkey, in: ctx)
+        #expect(toggle2.disposition == .swallow)
+        #expect(toggle2.output == [.deleteBackward(7), .insertText("สวัสดี ")])
+        #expect(toggle2.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
+
+        let toggle3 = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(toggle3.disposition == .swallow)
+        #expect(toggle3.output == [.deleteBackward(7), .insertText("l;ylfu ")])
+    }
+
+    @Test func seededSelectionConversionTogglesBackAndForthThreeTimes() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let ctx = enContext()
+
+        session.seedPastedConversion(
+            original: "l;ylfu 8iy[",
+            replacement: "สวัสดี ครับ",
+            sourceLayout: .latinQWERTY,
+            targetLayout: .thaiKedmanee
+        )
+
+        let toggle1 = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(toggle1.disposition == .swallow)
+        #expect(toggle1.output == [.deleteBackward(11), .insertText("l;ylfu 8iy[")])
+        #expect(toggle1.sideEffects.contains(.selectInputSource(.latinQWERTY)))
+
+        let toggle2 = session.handle(.hotkey, in: ctx)
+        #expect(toggle2.disposition == .swallow)
+        #expect(toggle2.output == [.deleteBackward(11), .insertText("สวัสดี ครับ")])
+        #expect(toggle2.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
+
+        let toggle3 = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(toggle3.disposition == .swallow)
+        #expect(toggle3.output == [.deleteBackward(11), .insertText("l;ylfu 8iy[")])
+        #expect(toggle3.sideEffects.contains(.selectInputSource(.latinQWERTY)))
     }
 
     @Test func instantMidWordThaiToEnglishConvertsBeforeSpace() {

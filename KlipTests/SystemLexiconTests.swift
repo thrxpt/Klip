@@ -66,6 +66,7 @@ struct SystemLexiconTests {
         let store1 = SettingsStore(defaults: defaults)
         store1.mutate { cfg in
             cfg.autoFixEnabled = false
+            cfg.showConversionPopup = false
             cfg.layoutPair = .pattaChote
             cfg.ignoreList.add("l;ylfu", learned: false)
             cfg.appRules.append(AppRule(bundleID: "com.example.App", displayName: "Example", automation: .off))
@@ -73,13 +74,23 @@ struct SystemLexiconTests {
 
         let store2 = SettingsStore(defaults: defaults)
         #expect(store2.value.autoFixEnabled == false)
+        #expect(store2.value.showConversionPopup == false)
         #expect(store2.value.layoutPair == .pattaChote)
         #expect(store2.value.ignoreList.contains("l;ylfu"))
         #expect(store2.value.automation(for: "com.example.App") == .off)
 
+        // Decoding legacy JSON that lacks newer keys falls back to defaults cleanly.
+        let legacyJSON = Data("{\"schemaVersion\":2,\"autoFixEnabled\":false}".utf8)
+        let decodedLegacy = try JSONDecoder().decode(KlipSettings.self, from: legacyJSON)
+        #expect(decodedLegacy.autoFixEnabled == false)
+        #expect(decodedLegacy.showConversionPopup == true)
+        #expect(decodedLegacy.instantAutoFix == true)
+        #expect(decodedLegacy.convertHotkey == .shiftBackspace)
+
         let freshDefaults = try #require(UserDefaults(suiteName: "klip.defaults.\(UUID().uuidString)"))
         let freshStore = SettingsStore(defaults: freshDefaults)
         #expect(freshStore.value.instantAutoFix == true)
+        #expect(freshStore.value.showConversionPopup == true)
         #expect(freshStore.value.convertHotkey == .shiftBackspace)
     }
 

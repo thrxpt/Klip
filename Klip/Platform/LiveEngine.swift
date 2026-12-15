@@ -174,6 +174,22 @@ nonisolated final class LiveEngine: @unchecked Sendable {
         }
     }
 
+    func seedPastedConversion(
+        original: String,
+        replacement: String,
+        sourceLayout: LayoutID,
+        targetLayout: LayoutID
+    ) {
+        performOnTapLoop { engine in
+            engine.session.seedPastedConversion(
+                original: original,
+                replacement: replacement,
+                sourceLayout: sourceLayout,
+                targetLayout: targetLayout
+            )
+        }
+    }
+
     private func performOnTapLoop(_ block: @escaping (LiveEngine) -> Void) {
         guard let loop = tapRunLoop else { return }
         CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [weak self] in

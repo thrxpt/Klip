@@ -141,8 +141,27 @@ nonisolated struct SessionResponse: Sendable, Hashable {
     static let pass = SessionResponse(disposition: .pass, output: [], sideEffects: [])
 }
 
+nonisolated enum ToggleSource: Sendable, Hashable {
+    case typed(TypedWord)
+    case text(String, layout: LayoutID)
+
+    var layout: LayoutID {
+        switch self {
+        case .typed(let word): return word.layout
+        case .text(_, let layout): return layout
+        }
+    }
+
+    func rendered() -> String {
+        switch self {
+        case .typed(let word): return KeyboardLayout.named(word.layout).render(word.strokes)
+        case .text(let text, _): return text
+        }
+    }
+}
+
 nonisolated struct FixRecord: Sendable, Hashable {
-    var original: TypedWord
+    var original: ToggleSource
     var replacementText: String
     var replacementLayout: LayoutID
     var delimiter: Delimiter?
@@ -271,7 +290,7 @@ nonisolated struct TypingSession: Sendable {
                 sideEffects.append(.report(.autoFixed(summary)))
 
                 let record = FixRecord(
-                    original: word,
+                    original: .typed(word),
                     replacementText: replacementText,
                     replacementLayout: targetLayout,
                     delimiter: nil,
@@ -284,6 +303,23 @@ nonisolated struct TypingSession: Sendable {
 
         state = .composing(word, autoFixSuppressed: suppressed)
         return .pass
+    }
+
+    /// Records a selection or caret-based replacement from MainActor so pressing the hotkey again immediately toggles it back.
+    mutating func seedPastedConversion(
+        original: String,
+        replacement: String,
+        sourceLayout: LayoutID,
+        targetLayout: LayoutID
+    ) {
+        let record = FixRecord(
+            original: .text(original, layout: sourceLayout),
+            replacementText: replacement,
+            replacementLayout: targetLayout,
+            delimiter: nil,
+            origin: .manual
+        )
+        state = .fixed(record)
     }
 
     private mutating func handleBackspace() -> SessionResponse {
@@ -374,7 +410,7 @@ nonisolated struct TypingSession: Sendable {
 
             if delimiter.allowsBackspaceRevert {
                 let record = FixRecord(
-                    original: word,
+                    original: .typed(word),
                     replacementText: replacementText,
                     replacementLayout: targetLayout,
                     delimiter: delimiter,
@@ -386,6 +422,12 @@ nonisolated struct TypingSession: Sendable {
             }
 
             return SessionResponse(disposition: .swallow, output: output, sideEffects: sideEffects)
+
+        case .fixed(var record) where delimiter == .space && record.delimiter == nil:
+            // Keep the toggle window open when the user types Space immediately after an instant mid-word fix.
+            record.delimiter = .space
+            state = .fixed(record)
+            return .pass
 
         case .idle, .committed, .fixed, .suspended:
             state = .idle
@@ -437,7 +479,7 @@ nonisolated struct TypingSession: Sendable {
         sideEffects.append(.report(.manualConverted(summary)))
 
         let record = FixRecord(
-            original: word,
+            original: .typed(word),
             replacementText: replacementText,
             replacementLayout: targetLayout,
             delimiter: delimiter,
@@ -449,7 +491,8 @@ nonisolated struct TypingSession: Sendable {
     }
 
     private mutating func performRevert(_ record: FixRecord, keepDelimiter: Bool) -> SessionResponse {
-        let originalText = KeyboardLayout.named(record.original.layout).render(record.original.strokes)
+        let originalText = record.original.rendered()
+        let originalLayout = record.original.layout
         let delimiterScalarCount = record.delimiter?.insertedText?.unicodeScalars.count ?? 0
         let deleteCount = record.replacementText.unicodeScalars.count + delimiterScalarCount
         let delimiterSuffix = keepDelimiter ? (record.delimiter?.insertedText ?? "") : ""
@@ -461,7 +504,7 @@ nonisolated struct TypingSession: Sendable {
 
         var sideEffects: [SessionSideEffect] = []
         if settings.switchInputSourceAfterFix {
-            sideEffects.append(.selectInputSource(record.original.layout))
+            sideEffects.append(.selectInputSource(originalLayout))
         }
         if record.origin == .auto {
             sideEffects.append(.learnIgnore(originalText))
@@ -470,17 +513,28 @@ nonisolated struct TypingSession: Sendable {
             original: record.replacementText,
             replacement: originalText,
             sourceLayout: record.replacementLayout,
-            targetLayout: record.original.layout,
+            targetLayout: originalLayout,
             origin: record.origin,
             reverted: true,
             explanation: ["Reverted '\(record.replacementText)' back to '\(originalText)'"]
         )
         sideEffects.append(.report(.reverted(summary)))
 
-        if keepDelimiter && record.delimiter == .space {
-            state = .committed(record.original, .space)
-        } else {
-            state = .composing(record.original, autoFixSuppressed: true)
+        switch record.original {
+        case .typed(let word):
+            if keepDelimiter && record.delimiter == .space {
+                state = .committed(word, .space)
+            } else {
+                state = .composing(word, autoFixSuppressed: true)
+            }
+        case .text:
+            state = .fixed(FixRecord(
+                original: .text(record.replacementText, layout: record.replacementLayout),
+                replacementText: originalText,
+                replacementLayout: originalLayout,
+                delimiter: keepDelimiter ? record.delimiter : nil,
+                origin: .manual
+            ))
         }
 
         return SessionResponse(disposition: .swallow, output: output, sideEffects: sideEffects)

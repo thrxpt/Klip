@@ -128,6 +128,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
     var schemaVersion: Int = 2
     var autoFixEnabled: Bool = true
     var instantAutoFix: Bool = true
+    var showConversionPopup: Bool = true
     var autoFixThreshold: Confidence = .medium
     var revertOnBackspace: Bool = true
     var switchInputSourceAfterFix: Bool = true
@@ -137,6 +138,47 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
     var ignoreList: IgnoreList = IgnoreList()
 
     static let `default` = KlipSettings()
+
+    init(
+        schemaVersion: Int = 2,
+        autoFixEnabled: Bool = true,
+        instantAutoFix: Bool = true,
+        showConversionPopup: Bool = true,
+        autoFixThreshold: Confidence = .medium,
+        revertOnBackspace: Bool = true,
+        switchInputSourceAfterFix: Bool = true,
+        layoutPair: LayoutPair = .kedmanee,
+        convertHotkey: Hotkey = .defaultConvert,
+        appRules: [AppRule] = AppRule.defaults,
+        ignoreList: IgnoreList = IgnoreList()
+    ) {
+        self.schemaVersion = schemaVersion
+        self.autoFixEnabled = autoFixEnabled
+        self.instantAutoFix = instantAutoFix
+        self.showConversionPopup = showConversionPopup
+        self.autoFixThreshold = autoFixThreshold
+        self.revertOnBackspace = revertOnBackspace
+        self.switchInputSourceAfterFix = switchInputSourceAfterFix
+        self.layoutPair = layoutPair
+        self.convertHotkey = convertHotkey
+        self.appRules = appRules
+        self.ignoreList = ignoreList
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
+        self.autoFixEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoFixEnabled) ?? true
+        self.instantAutoFix = try c.decodeIfPresent(Bool.self, forKey: .instantAutoFix) ?? true
+        self.showConversionPopup = try c.decodeIfPresent(Bool.self, forKey: .showConversionPopup) ?? true
+        self.autoFixThreshold = try c.decodeIfPresent(Confidence.self, forKey: .autoFixThreshold) ?? .medium
+        self.revertOnBackspace = try c.decodeIfPresent(Bool.self, forKey: .revertOnBackspace) ?? true
+        self.switchInputSourceAfterFix = try c.decodeIfPresent(Bool.self, forKey: .switchInputSourceAfterFix) ?? true
+        self.layoutPair = try c.decodeIfPresent(LayoutPair.self, forKey: .layoutPair) ?? .kedmanee
+        self.convertHotkey = try c.decodeIfPresent(Hotkey.self, forKey: .convertHotkey) ?? .defaultConvert
+        self.appRules = try c.decodeIfPresent([AppRule].self, forKey: .appRules) ?? AppRule.defaults
+        self.ignoreList = try c.decodeIfPresent(IgnoreList.self, forKey: .ignoreList) ?? IgnoreList()
+    }
 
     func automation(for bundleID: String?) -> Automation {
         let ruleAutomation: Automation
