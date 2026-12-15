@@ -1,0 +1,146 @@
+import Foundation
+import Testing
+@testable import Klip
+
+struct TypingSessionTests {
+
+    private var testDetector: LayoutDetector {
+        let lex = SetLexicon(
+            thai: ["สวัสดี", "ครับ", "ไป", "กด"],
+            latin: ["correct", "hello", "world", "me", "ok"]
+        )
+        return LayoutDetector(lexicon: lex, segmenter: WhitespaceSegmenter())
+    }
+
+    private func enContext(automation: Automation = .auto, secure: Bool = false) -> InputContext {
+        InputContext(automation: automation, secureInput: secure, activeLayout: .latinQWERTY)
+    }
+
+    @Test func spaceAutoFixAndBackspaceRevertLearnsIgnore() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            let r = session.handle(.key(key), in: ctx)
+            #expect(r.disposition == .pass)
+        }
+
+        let spaceResp = session.handle(.delimiter(.space), in: ctx)
+        #expect(spaceResp.disposition == .swallow)
+        #expect(spaceResp.output == [.deleteBackward(6), .insertText("สวัสดี ")])
+        #expect(spaceResp.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
+        if case .fixed(let record) = session.state {
+            #expect(record.replacementText == "สวัสดี")
+        } else {
+            Issue.record("Expected .fixed state after Space auto-fix")
+        }
+
+        // Pressing Backspace immediately after reverts, switches layout back, and learns ignore.
+        let revertResp = session.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(revertResp.disposition == .swallow)
+        #expect(revertResp.output == [.deleteBackward(7), .insertText("l;ylfu")])
+        #expect(revertResp.sideEffects.contains(.selectInputSource(.latinQWERTY)))
+        #expect(revertResp.sideEffects.contains(.learnIgnore("l;ylfu")))
+
+        // Re-pressing Space does not re-fix because autoFixSuppressed is true.
+        let secondSpace = session.handle(.delimiter(.space), in: ctx)
+        #expect(secondSpace.disposition == .pass)
+    }
+
+    @Test func returnAndTabAutoFixResetToIdleSoBackspaceDoesNotCorrupt() {
+        for delimiter in [Delimiter.returnKey, Delimiter.tab] {
+            var session = TypingSession(detector: testDetector, settings: .default)
+            let ctx = enContext()
+
+            for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+                _ = session.handle(.key(key), in: ctx)
+            }
+
+            let resp = session.handle(.delimiter(delimiter), in: ctx)
+            #expect(resp.disposition == .swallow)
+            #expect(resp.output == [.deleteBackward(6), .insertText("สวัสดี"), .pressDelimiter(delimiter)])
+            #expect(session.state == .idle)
+
+            let afterBackspace = session.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
+            #expect(afterBackspace == .pass)
+        }
+    }
+
+    @Test func hotkeyTogglesWordOrTriggersSelectionConversion() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let ctx = enContext(automation: .manualOnly)
+
+        // Manual-only app ignores delimiter auto-fix.
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            _ = session.handle(.key(key), in: ctx)
+        }
+        let spaceResp = session.handle(.delimiter(.space), in: ctx)
+        #expect(spaceResp.disposition == .pass)
+
+        // Pressing hotkey converts the committed word + space.
+        let hotkeyResp = session.handle(.hotkey, in: ctx)
+        #expect(hotkeyResp.disposition == .swallow)
+        #expect(hotkeyResp.output == [.deleteBackward(7), .insertText("สวัสดี ")])
+
+        // Pressing hotkey again toggles back and keeps space.
+        let toggleBack = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(toggleBack.disposition == .swallow)
+        #expect(toggleBack.output == [.deleteBackward(7), .insertText("l;ylfu ")])
+
+        // Caret move clears session; hotkey then delegates to AX selection converter.
+        _ = session.handle(.caretMoved, in: ctx)
+        #expect(session.state == .idle)
+        let selectionResp = session.handle(.hotkey, in: ctx)
+        #expect(selectionResp.disposition == .swallow)
+        #expect(selectionResp.sideEffects == [.convertSelection])
+    }
+
+    @Test func thaiCombiningMarkBackspaceMarksWordUncertain() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let thaiCtx = InputContext(automation: .auto, secureInput: false, activeLayout: .thaiKedmanee)
+
+        for key in TypedKey.typing("แนพพำ", on: .thaiKedmanee) {
+            _ = session.handle(.key(key), in: thaiCtx)
+        }
+        // Deleting a combining mark sets .uncertain in case the target app deletes the entire Thai cluster.
+        _ = session.handle(.backspace, in: thaiCtx)
+        if case .composing(let word, _) = session.state {
+            #expect(word.integrity == .uncertain)
+        } else {
+            Issue.record("Expected .composing state")
+        }
+
+        for key in TypedKey.typing("พำแะ", on: .thaiKedmanee) {
+            _ = session.handle(.key(key), in: thaiCtx)
+        }
+        let spaceResp = session.handle(.delimiter(.space), in: thaiCtx)
+        #expect(spaceResp.disposition == .pass)
+    }
+
+    @Test func secureInputAndExcludedAppSuspendSession() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("l;y", on: .latinQWERTY) {
+            _ = session.handle(.key(key), in: ctx)
+        }
+
+        let secResp = session.handle(.key(TypedKey(stroke: KeyStroke(.l))), in: enContext(secure: true))
+        #expect(secResp.disposition == .pass)
+        #expect(session.state == .suspended(.secureInput))
+        #expect(secResp.sideEffects == [.report(.suspended(.secureInput))])
+
+        // Recover when secure input ends.
+        let recoverResp = session.handle(.key(TypedKey(stroke: KeyStroke(.a))), in: ctx)
+        #expect(recoverResp.disposition == .pass)
+        if case .composing(let word, _) = session.state {
+            #expect(word.strokes.count == 1)
+        } else {
+            Issue.record("Expected recovery to .composing with 1 stroke")
+        }
+
+        let offResp = session.handle(.delimiter(.space), in: enContext(automation: .off))
+        #expect(offResp.disposition == .pass)
+        #expect(session.state == .suspended(.appExcluded))
+    }
+}

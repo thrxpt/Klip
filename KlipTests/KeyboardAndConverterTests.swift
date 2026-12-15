@@ -122,10 +122,8 @@ struct KeyboardAndConverterTests {
 
     @Test func pattaChoteMappingRoundTrip() {
         let converter = TextConverter(pair: .pattaChote)
-        // Typing "สวัสดี" on US layout when Pattachote was intended: m=ส, o=ว, g=ั, m=ส, u=ด, h=ี
         #expect(converter.convert("mogmuh", direction: .latinToThai).text == "สวัสดี")
         #expect(converter.convert("สวัสดี", direction: .thaiToLatin).text == "mogmuh")
-        // Typing "correct" on Pattachote: ค=n, ว=o, ร=t, ร=t, เ=l, ค=n, ต=w -> nottlnw? Let's test reverse:
         let toThai = converter.convert("correct", direction: .latinToThai)
         let back = converter.convert(toThai.text, direction: .thaiToLatin)
         #expect(back.text == "correct")

@@ -1,0 +1,437 @@
+import Foundation
+
+nonisolated enum Delimiter: String, Sendable, Hashable, Codable {
+    case space
+    case returnKey
+    case tab
+
+    var keyCode: UInt16 {
+        switch self {
+        case .space: return 49
+        case .returnKey: return 36
+        case .tab: return 48
+        }
+    }
+
+    var insertedText: String? {
+        self == .space ? " " : nil
+    }
+
+    /// Only Space keeps the cursor immediately adjacent inside the same field; Return/Tab may submit or move focus.
+    var allowsBackspaceRevert: Bool {
+        self == .space
+    }
+}
+
+nonisolated struct TypedKey: Sendable, Hashable {
+    var stroke: KeyStroke
+    var produced: Unicode.Scalar?
+
+    init(stroke: KeyStroke, produced: Unicode.Scalar? = nil) {
+        self.stroke = stroke
+        self.produced = produced
+    }
+
+    static func typing(_ text: String, on layoutID: LayoutID) -> [TypedKey] {
+        let layout = KeyboardLayout.named(layoutID)
+        return (layout.strokes(typing: text) ?? []).map { stroke in
+            TypedKey(stroke: stroke, produced: layout.scalar(for: stroke))
+        }
+    }
+}
+
+nonisolated enum SessionInput: Sendable, Hashable {
+    case key(TypedKey)
+    case backspace
+    case delimiter(Delimiter)
+    case hotkey
+    case caretMoved
+}
+
+nonisolated struct InputContext: Sendable, Hashable {
+    var automation: Automation
+    var secureInput: Bool
+    var activeLayout: LayoutID?
+
+    func with(activeLayout: LayoutID?) -> InputContext {
+        var copy = self
+        copy.activeLayout = activeLayout
+        return copy
+    }
+}
+
+nonisolated enum OutputStep: Sendable, Hashable {
+    case deleteBackward(Int)
+    case insertText(String)
+    case pressDelimiter(Delimiter)
+}
+
+nonisolated enum FixOrigin: String, Sendable, Hashable, Codable {
+    case auto
+    case manual
+}
+
+nonisolated struct FixSummary: Sendable, Hashable, Codable, Identifiable {
+    let id: UUID
+    let timestamp: Date
+    let original: String
+    let replacement: String
+    let sourceLayout: LayoutID
+    let targetLayout: LayoutID
+    let origin: FixOrigin
+    var reverted: Bool
+    let appName: String?
+    let explanation: [String]
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        original: String,
+        replacement: String,
+        sourceLayout: LayoutID,
+        targetLayout: LayoutID,
+        origin: FixOrigin,
+        reverted: Bool = false,
+        appName: String? = nil,
+        explanation: [String] = []
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.original = original
+        self.replacement = replacement
+        self.sourceLayout = sourceLayout
+        self.targetLayout = targetLayout
+        self.origin = origin
+        self.reverted = reverted
+        self.appName = appName
+        self.explanation = explanation
+    }
+}
+
+nonisolated enum SuspendReason: Sendable, Hashable {
+    case secureInput
+    case appExcluded
+    case unsupportedLayout
+}
+
+nonisolated enum EngineReport: Sendable, Hashable {
+    case autoFixed(FixSummary)
+    case manualConverted(FixSummary)
+    case reverted(FixSummary)
+    case suspended(SuspendReason)
+}
+
+nonisolated enum SessionSideEffect: Sendable, Hashable {
+    case selectInputSource(LayoutID)
+    case learnIgnore(String)
+    case convertSelection
+    case report(EngineReport)
+}
+
+nonisolated enum Disposition: Sendable, Hashable {
+    case pass
+    case swallow
+}
+
+nonisolated struct SessionResponse: Sendable, Hashable {
+    var disposition: Disposition
+    var output: [OutputStep]
+    var sideEffects: [SessionSideEffect]
+
+    static let pass = SessionResponse(disposition: .pass, output: [], sideEffects: [])
+}
+
+nonisolated struct FixRecord: Sendable, Hashable {
+    var original: TypedWord
+    var replacementText: String
+    var replacementLayout: LayoutID
+    var delimiter: Delimiter?
+    var origin: FixOrigin
+}
+
+nonisolated enum SessionState: Sendable, Hashable {
+    case idle
+    case composing(TypedWord, autoFixSuppressed: Bool)
+    case committed(TypedWord, Delimiter)
+    case fixed(FixRecord)
+    case suspended(SuspendReason)
+}
+
+nonisolated struct TypingSession: Sendable {
+    private static let maxWordScalars = 64
+
+    private(set) var state: SessionState = .idle
+    var settings: KlipSettings
+    let detector: LayoutDetector
+
+    init(detector: LayoutDetector, settings: KlipSettings = .default) {
+        self.detector = detector
+        self.settings = settings
+    }
+
+    mutating func handle(_ input: SessionInput, in context: InputContext) -> SessionResponse {
+        if let suspendReason = suspensionReason(for: context) {
+            let changed = state != .suspended(suspendReason)
+            state = .suspended(suspendReason)
+            let effects: [SessionSideEffect] = changed ? [.report(.suspended(suspendReason))] : []
+            return SessionResponse(disposition: .pass, output: [], sideEffects: effects)
+        }
+
+        if case .suspended = state {
+            state = .idle
+        }
+
+        switch input {
+        case .caretMoved:
+            state = .idle
+            return .pass
+
+        case .key(let typedKey):
+            return handleKey(typedKey, in: context)
+
+        case .backspace:
+            return handleBackspace()
+
+        case .delimiter(let delimiter):
+            return handleDelimiter(delimiter, in: context)
+
+        case .hotkey:
+            return handleHotkey(in: context)
+        }
+    }
+
+    private func suspensionReason(for context: InputContext) -> SuspendReason? {
+        if context.secureInput {
+            return .secureInput
+        }
+        if context.automation == .off {
+            return .appExcluded
+        }
+        if context.activeLayout == nil {
+            return .unsupportedLayout
+        }
+        return nil
+    }
+
+    private mutating func handleKey(_ typedKey: TypedKey, in context: InputContext) -> SessionResponse {
+        guard let activeLayout = context.activeLayout else {
+            state = .idle
+            return .pass
+        }
+
+        switch state {
+        case .composing(var word, let suppressed):
+            if word.layout != activeLayout || word.strokes.count >= Self.maxWordScalars {
+                state = .idle
+                return .pass
+            }
+            word.strokes.append(typedKey.stroke)
+            state = .composing(word, autoFixSuppressed: suppressed)
+            return .pass
+
+        case .idle, .committed, .fixed, .suspended:
+            let word = TypedWord(strokes: [typedKey.stroke], layout: activeLayout, integrity: .exact)
+            state = .composing(word, autoFixSuppressed: false)
+            return .pass
+        }
+    }
+
+    private mutating func handleBackspace() -> SessionResponse {
+        switch state {
+        case .composing(var word, let suppressed):
+            guard let popped = word.strokes.popLast() else {
+                state = .idle
+                return .pass
+            }
+            if word.strokes.isEmpty {
+                state = .idle
+                return .pass
+            }
+            // Some macOS/third-party apps delete an entire Thai grapheme cluster on one Backspace instead of one scalar.
+            if word.layout.script == .thai,
+               let scalar = KeyboardLayout.named(word.layout).scalar(for: popped),
+               ThaiOrthography.isCombiningMark(scalar) || scalar.value == 0x0E33 {
+                word.integrity = .uncertain
+            }
+            state = .composing(word, autoFixSuppressed: suppressed)
+            return .pass
+
+        case .committed(let word, let delimiter):
+            if delimiter == .space {
+                state = .composing(word, autoFixSuppressed: false)
+            } else {
+                state = .idle
+            }
+            return .pass
+
+        case .fixed(let record):
+            guard settings.revertOnBackspace else {
+                state = .idle
+                return .pass
+            }
+            return performRevert(record, keepDelimiter: false)
+
+        case .idle, .suspended:
+            return .pass
+        }
+    }
+
+    private mutating func handleDelimiter(_ delimiter: Delimiter, in context: InputContext) -> SessionResponse {
+        switch state {
+        case .composing(let word, let suppressed):
+            guard context.automation == .auto,
+                  !suppressed,
+                  word.integrity == .exact else {
+                state = delimiter == .space ? .committed(word, delimiter) : .idle
+                return .pass
+            }
+
+            let verdict = detector.evaluate(word, pair: settings.layoutPair, ignore: settings.ignoreList)
+            guard case .fix(let confidence) = verdict.decision,
+                  confidence >= settings.autoFixThreshold else {
+                state = delimiter == .space ? .committed(word, delimiter) : .idle
+                return .pass
+            }
+
+            let originalText = verdict.asTyped.text
+            let replacementText = verdict.candidate.text
+            let targetLayout = verdict.candidate.layout
+            let deleteCount = word.strokes.count
+
+            var output: [OutputStep] = [.deleteBackward(deleteCount)]
+            if let insertedDelimiter = delimiter.insertedText {
+                output.append(.insertText(replacementText + insertedDelimiter))
+            } else {
+                output.append(.insertText(replacementText))
+                output.append(.pressDelimiter(delimiter))
+            }
+
+            var sideEffects: [SessionSideEffect] = []
+            if settings.switchInputSourceAfterFix {
+                sideEffects.append(.selectInputSource(targetLayout))
+            }
+
+            let summary = FixSummary(
+                original: originalText,
+                replacement: replacementText,
+                sourceLayout: word.layout,
+                targetLayout: targetLayout,
+                origin: .auto,
+                explanation: verdict.explanation
+            )
+            sideEffects.append(.report(.autoFixed(summary)))
+
+            if delimiter.allowsBackspaceRevert {
+                let record = FixRecord(
+                    original: word,
+                    replacementText: replacementText,
+                    replacementLayout: targetLayout,
+                    delimiter: delimiter,
+                    origin: .auto
+                )
+                state = .fixed(record)
+            } else {
+                state = .idle
+            }
+
+            return SessionResponse(disposition: .swallow, output: output, sideEffects: sideEffects)
+
+        case .idle, .committed, .fixed, .suspended:
+            state = .idle
+            return .pass
+        }
+    }
+
+    private mutating func handleHotkey(in context: InputContext) -> SessionResponse {
+        switch state {
+        case .fixed(let record):
+            return performRevert(record, keepDelimiter: true)
+
+        case .composing(let word, _):
+            return performManualWordFix(word, delimiter: nil)
+
+        case .committed(let word, let delimiter) where delimiter == .space:
+            return performManualWordFix(word, delimiter: delimiter)
+
+        case .idle, .committed, .suspended:
+            state = .idle
+            return SessionResponse(disposition: .swallow, output: [], sideEffects: [.convertSelection])
+        }
+    }
+
+    private mutating func performManualWordFix(_ word: TypedWord, delimiter: Delimiter?) -> SessionResponse {
+        let converter = TextConverter(pair: settings.layoutPair)
+        let originalText = converter.render(word.strokes, on: word.layout)
+        let targetLayout = settings.layoutPair.other(than: word.layout)
+        let replacementText = converter.render(word.strokes, on: targetLayout)
+
+        let delimiterCount = (delimiter == .space) ? 1 : 0
+        let output: [OutputStep] = [
+            .deleteBackward(word.strokes.count + delimiterCount),
+            .insertText(replacementText + (delimiter?.insertedText ?? "")),
+        ]
+
+        var sideEffects: [SessionSideEffect] = []
+        if settings.switchInputSourceAfterFix {
+            sideEffects.append(.selectInputSource(targetLayout))
+        }
+        let summary = FixSummary(
+            original: originalText,
+            replacement: replacementText,
+            sourceLayout: word.layout,
+            targetLayout: targetLayout,
+            origin: .manual,
+            explanation: ["Manual conversion of typed word '\(originalText)' -> '\(replacementText)'"]
+        )
+        sideEffects.append(.report(.manualConverted(summary)))
+
+        let record = FixRecord(
+            original: word,
+            replacementText: replacementText,
+            replacementLayout: targetLayout,
+            delimiter: delimiter,
+            origin: .manual
+        )
+        state = .fixed(record)
+
+        return SessionResponse(disposition: .swallow, output: output, sideEffects: sideEffects)
+    }
+
+    private mutating func performRevert(_ record: FixRecord, keepDelimiter: Bool) -> SessionResponse {
+        let originalText = KeyboardLayout.named(record.original.layout).render(record.original.strokes)
+        let delimiterScalarCount = record.delimiter?.insertedText?.unicodeScalars.count ?? 0
+        let deleteCount = record.replacementText.unicodeScalars.count + delimiterScalarCount
+        let delimiterSuffix = keepDelimiter ? (record.delimiter?.insertedText ?? "") : ""
+
+        let output: [OutputStep] = [
+            .deleteBackward(deleteCount),
+            .insertText(originalText + delimiterSuffix),
+        ]
+
+        var sideEffects: [SessionSideEffect] = []
+        if settings.switchInputSourceAfterFix {
+            sideEffects.append(.selectInputSource(record.original.layout))
+        }
+        if record.origin == .auto {
+            sideEffects.append(.learnIgnore(originalText))
+        }
+        let summary = FixSummary(
+            original: record.replacementText,
+            replacement: originalText,
+            sourceLayout: record.replacementLayout,
+            targetLayout: record.original.layout,
+            origin: record.origin,
+            reverted: true,
+            explanation: ["Reverted '\(record.replacementText)' back to '\(originalText)'"]
+        )
+        sideEffects.append(.report(.reverted(summary)))
+
+        if keepDelimiter && record.delimiter == .space {
+            state = .committed(record.original, .space)
+        } else {
+            state = .composing(record.original, autoFixSuppressed: true)
+        }
+
+        return SessionResponse(disposition: .swallow, output: output, sideEffects: sideEffects)
+    }
+}
