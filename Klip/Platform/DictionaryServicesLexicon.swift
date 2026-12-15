@@ -82,8 +82,9 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
             found = matchesTwoPartThaiCompound(word)
         }
 
-        cache.withLock { $0.set(found, for: key) }
-        return found
+        let resolved = found
+        cache.withLock { $0.set(resolved, for: key) }
+        return resolved
     }
 
     private func containsLatin(_ raw: String) -> Bool {

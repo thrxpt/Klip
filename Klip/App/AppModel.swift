@@ -28,7 +28,7 @@ final class AppModel {
             switch self {
             case .running: return "keyboard"
             case .starting: return "keyboard.badge.ellipsis"
-            case .needsAccessibility, .failed: return "keyboard.badge.exclamationmark"
+            case .needsAccessibility, .failed: return "exclamationmark.triangle"
             case .suspended(.secureInput): return "lock.fill"
             case .suspended(.appExcluded), .suspended(.unsupportedLayout): return "pause.circle"
             }
@@ -54,10 +54,6 @@ final class AppModel {
 
     var isRunningUnderTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-    }
-
-    var playgroundDetector: LayoutDetector {
-        LayoutDetector(lexicon: lexicon, segmenter: segmenter)
     }
 
     var isThaiDictionaryReady: Bool {
@@ -86,13 +82,13 @@ final class AppModel {
             self.refreshPassiveStatus()
         }
 
-        Task.detached(priority: .utility) { [weak self] in
-            let lex = DictionaryServicesLexicon.shared
-            lex.warmUp()
-            let thaiReady = lex.isThaiDictionaryAvailable
-            await MainActor.run {
-                self?.isThaiDictionaryAvailable = thaiReady
-            }
+        Task { [weak self] in
+            let thaiReady = await Task.detached(priority: .utility) {
+                let lex = DictionaryServicesLexicon.shared
+                lex.warmUp()
+                return lex.isThaiDictionaryAvailable
+            }.value
+            self?.isThaiDictionaryAvailable = thaiReady
         }
 
         bootEngineOrPollPermissions()
@@ -183,7 +179,9 @@ final class AppModel {
     }
 
     func toggleManualOnlyForFrontmostApp() {
-        guard let app = frontmostApps.current, let bundleID = app.bundleID else { return }
+        guard let app = frontmostApps.lastExternalApp ?? frontmostApps.current,
+              let bundleID = app.bundleID,
+              bundleID != Bundle.main.bundleIdentifier else { return }
         let current = settings.value.automation(for: bundleID)
         let next: Automation = (current == .manualOnly) ? .auto : .manualOnly
         setAutomation(next, for: app)

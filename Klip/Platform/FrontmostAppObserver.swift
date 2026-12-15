@@ -6,6 +6,7 @@ import Observation
 @Observable
 final class FrontmostAppObserver {
     private(set) var current: AppIdentity?
+    private(set) var lastExternalApp: AppIdentity?
     private var observer: NSObjectProtocol?
 
     init() {
@@ -13,7 +14,11 @@ final class FrontmostAppObserver {
     }
 
     func refresh() {
-        current = NSWorkspace.shared.frontmostApplication.map(Self.identity(from:))
+        let app = NSWorkspace.shared.frontmostApplication.map(Self.identity(from:))
+        current = app
+        if let app, app.bundleID != Bundle.main.bundleIdentifier {
+            lastExternalApp = app
+        }
     }
 
     func observeChanges(_ onChange: @escaping @MainActor (AppIdentity?) -> Void) {
@@ -28,8 +33,12 @@ final class FrontmostAppObserver {
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.current = app.map(Self.identity(from:))
-                onChange(self.current)
+                let identity = app.map(Self.identity(from:))
+                self.current = identity
+                if let identity, identity.bundleID != Bundle.main.bundleIdentifier {
+                    self.lastExternalApp = identity
+                }
+                onChange(identity)
             }
         }
     }

@@ -2,9 +2,16 @@ import SwiftUI
 
 @main
 struct KlipApp: App {
+    @State private var model = AppModel()
+
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        MenuBarExtra("Klip", systemImage: model.status.symbolName) {
+            MenuBarContentView(model: model)
+        }
+        .menuBarExtraStyle(.window)
+
+        Settings {
+            SettingsView(model: model)
         }
     }
 }
