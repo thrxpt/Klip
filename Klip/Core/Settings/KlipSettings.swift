@@ -21,13 +21,7 @@ nonisolated struct AppRule: Sendable, Codable, Hashable, Identifiable {
 
     var id: String { bundleID }
 
-    static let defaults: [AppRule] = [
-        AppRule(bundleID: "com.apple.Terminal", displayName: "Terminal", automation: .manualOnly),
-        AppRule(bundleID: "com.googlecode.iterm2", displayName: "iTerm2", automation: .manualOnly),
-        AppRule(bundleID: "com.apple.dt.Xcode", displayName: "Xcode", automation: .manualOnly),
-        AppRule(bundleID: "com.microsoft.VSCode", displayName: "Visual Studio Code", automation: .manualOnly),
-        AppRule(bundleID: "com.todesktop.230313mzl4w4u92", displayName: "Cursor", automation: .manualOnly),
-    ]
+    static let defaults: [AppRule] = []
 }
 
 nonisolated struct ModifierSet: OptionSet, Sendable, Codable, Hashable {
@@ -125,7 +119,7 @@ nonisolated struct IgnoreList: Sendable, Codable, Hashable {
 }
 
 nonisolated struct KlipSettings: Sendable, Codable, Hashable {
-    var schemaVersion: Int = 2
+    var schemaVersion: Int = 3
     var autoFixEnabled: Bool = true
     var instantAutoFix: Bool = true
     var showConversionPopup: Bool = true
@@ -140,7 +134,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
     static let `default` = KlipSettings()
 
     init(
-        schemaVersion: Int = 2,
+        schemaVersion: Int = 3,
         autoFixEnabled: Bool = true,
         instantAutoFix: Bool = true,
         showConversionPopup: Bool = true,
@@ -167,7 +161,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 3
         self.autoFixEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoFixEnabled) ?? true
         self.instantAutoFix = try c.decodeIfPresent(Bool.self, forKey: .instantAutoFix) ?? true
         self.showConversionPopup = try c.decodeIfPresent(Bool.self, forKey: .showConversionPopup) ?? true

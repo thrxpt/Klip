@@ -5,6 +5,13 @@ import Observation
 @Observable
 final class SettingsStore {
     private static let storageKey = "klip.settings.v2"
+    private static let legacyDefaultBundleIDs: Set<String> = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "com.apple.dt.Xcode",
+        "com.microsoft.VSCode",
+        "com.todesktop.230313mzl4w4u92",
+    ]
 
     private let defaults: UserDefaults
     private(set) var value: KlipSettings
@@ -13,8 +20,19 @@ final class SettingsStore {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.storageKey),
-           let decoded = try? JSONDecoder().decode(KlipSettings.self, from: data) {
+           var decoded = try? JSONDecoder().decode(KlipSettings.self, from: data) {
+            var needsPersist = false
+            if decoded.schemaVersion < 3 {
+                decoded.appRules.removeAll { rule in
+                    Self.legacyDefaultBundleIDs.contains(rule.bundleID) && rule.automation == .manualOnly
+                }
+                decoded.schemaVersion = 3
+                needsPersist = true
+            }
             self.value = decoded
+            if needsPersist {
+                persist()
+            }
         } else {
             self.value = .default
         }

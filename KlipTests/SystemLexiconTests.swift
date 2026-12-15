@@ -87,11 +87,39 @@ struct SystemLexiconTests {
         #expect(decodedLegacy.instantAutoFix == true)
         #expect(decodedLegacy.convertHotkey == .shiftBackspace)
 
-        let freshDefaults = try #require(UserDefaults(suiteName: "klip.defaults.\(UUID().uuidString)"))
+        let freshSuite = "klip.defaults.\(UUID().uuidString)"
+        let freshDefaults = try #require(UserDefaults(suiteName: freshSuite))
+        defer { freshDefaults.removePersistentDomain(forName: freshSuite) }
         let freshStore = SettingsStore(defaults: freshDefaults)
         #expect(freshStore.value.instantAutoFix == true)
         #expect(freshStore.value.showConversionPopup == true)
         #expect(freshStore.value.convertHotkey == .shiftBackspace)
+        #expect(KlipSettings.default.appRules.isEmpty)
+        #expect(KlipSettings.default.automation(for: "com.apple.Terminal") == .auto)
+
+        // Migrating v2 settings clears legacy default .manualOnly rules while keeping custom app rules and user options.
+        let v2Suite = "klip.v2migration.\(UUID().uuidString)"
+        let v2Defaults = try #require(UserDefaults(suiteName: v2Suite))
+        defer { v2Defaults.removePersistentDomain(forName: v2Suite) }
+        var v2Settings = KlipSettings(
+            schemaVersion: 2,
+            convertHotkey: .optionCommandK,
+            appRules: [
+                AppRule(bundleID: "com.apple.Terminal", displayName: "Terminal", automation: .manualOnly),
+                AppRule(bundleID: "com.apple.dt.Xcode", displayName: "Xcode", automation: .off),
+                AppRule(bundleID: "com.custom.App", displayName: "Custom", automation: .manualOnly),
+            ]
+        )
+        v2Settings.ignoreList.add("customword", learned: false)
+        v2Defaults.set(try JSONEncoder().encode(v2Settings), forKey: "klip.settings.v2")
+
+        let migrated = SettingsStore(defaults: v2Defaults)
+        #expect(migrated.value.schemaVersion == 3)
+        #expect(migrated.value.convertHotkey == .optionCommandK)
+        #expect(migrated.value.ignoreList.contains("customword"))
+        #expect(migrated.value.automation(for: "com.apple.Terminal") == .auto)
+        #expect(migrated.value.automation(for: "com.apple.dt.Xcode") == .off)
+        #expect(migrated.value.automation(for: "com.custom.App") == .manualOnly)
     }
 
     @Test func realLexiconInstantMidWordKeyByKeyPositives() {

@@ -19,49 +19,58 @@ struct AppRulesView: View {
             }
             .padding([.top, .horizontal], 16)
 
-            List {
-                ForEach(model.settings.value.appRules) { rule in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(rule.displayName)
-                                .font(.body.weight(.medium))
-                            Text(rule.bundleID)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
+            if model.settings.value.appRules.isEmpty {
+                ContentUnavailableView(
+                    "No Application Rules",
+                    systemImage: "app.badge.checkmark",
+                    description: Text("All apps use automatic mode by default. Add an app below to restrict it.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(model.settings.value.appRules) { rule in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(rule.displayName)
+                                    .font(.body.weight(.medium))
+                                Text(rule.bundleID)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
 
-                        Spacer()
+                            Spacer()
 
-                        Picker("Mode", selection: Binding(
-                            get: { rule.automation },
-                            set: { newMode in
-                                model.settings.mutate { cfg in
-                                    if let idx = cfg.appRules.firstIndex(where: { $0.bundleID == rule.bundleID }) {
-                                        cfg.appRules[idx].automation = newMode
+                            Picker("Mode", selection: Binding(
+                                get: { rule.automation },
+                                set: { newMode in
+                                    model.settings.mutate { cfg in
+                                        if let idx = cfg.appRules.firstIndex(where: { $0.bundleID == rule.bundleID }) {
+                                            cfg.appRules[idx].automation = newMode
+                                        }
                                     }
                                 }
+                            )) {
+                                ForEach(Automation.allCases, id: \.self) { mode in
+                                    Text(mode.displayName).tag(mode)
+                                }
                             }
-                        )) {
-                            ForEach(Automation.allCases, id: \.self) { mode in
-                                Text(mode.displayName).tag(mode)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 130)
+                            .labelsHidden()
+                            .frame(width: 130)
 
-                        Button(role: .destructive) {
-                            model.settings.mutate { cfg in
-                                cfg.appRules.removeAll { $0.bundleID == rule.bundleID }
+                            Button(role: .destructive) {
+                                model.settings.mutate { cfg in
+                                    cfg.appRules.removeAll { $0.bundleID == rule.bundleID }
+                                }
+                            } label: {
+                                Image(systemName: "trash")
                             }
-                        } label: {
-                            Image(systemName: "trash")
+                            .buttonStyle(.borderless)
                         }
-                        .buttonStyle(.borderless)
+                        .padding(.vertical, 2)
                     }
-                    .padding(.vertical, 2)
                 }
+                .listStyle(.inset(alternatesRowBackgrounds: true))
             }
-            .listStyle(.inset(alternatesRowBackgrounds: true))
 
             HStack {
                 Menu("Add Running App…") {
@@ -87,9 +96,10 @@ struct AppRulesView: View {
 
                 Spacer()
 
-                Button("Restore Defaults") {
-                    model.settings.mutate { $0.appRules = AppRule.defaults }
+                Button("Clear All") {
+                    model.settings.mutate { $0.appRules.removeAll() }
                 }
+                .disabled(model.settings.value.appRules.isEmpty)
             }
             .padding([.horizontal, .bottom], 16)
         }
