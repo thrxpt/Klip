@@ -261,7 +261,12 @@ nonisolated struct TypingSession: Sendable {
            !suppressed,
            word.integrity == .exact,
            word.strokes.count >= 3 {
-            let verdict = detector.evaluateMidWord(word, pair: settings.layoutPair, ignore: settings.ignoreList)
+            let verdict = detector.evaluateMidWord(
+                word,
+                pair: settings.layoutPair,
+                ignore: settings.ignoreList,
+                customDictionary: settings.customDictionary
+            )
             if case .fix(let confidence) = verdict.decision,
                confidence >= settings.autoFixThreshold {
                 let originalText = verdict.asTyped.text
@@ -373,7 +378,12 @@ nonisolated struct TypingSession: Sendable {
                 return .pass
             }
 
-            let verdict = detector.evaluate(word, pair: settings.layoutPair, ignore: settings.ignoreList)
+            let verdict = detector.evaluate(
+                word,
+                pair: settings.layoutPair,
+                ignore: settings.ignoreList,
+                customDictionary: settings.customDictionary
+            )
             guard case .fix(let confidence) = verdict.decision,
                   confidence >= settings.autoFixThreshold else {
                 state = delimiter == .space ? .committed(word, delimiter) : .idle

@@ -163,6 +163,28 @@ final class AppModel {
         settings.mutate { $0.ignoreList.remove(text) }
     }
 
+    @discardableResult
+    func addCustomWords(
+        from rawInput: String
+    ) -> (added: [CustomDictionary.Entry], rejected: [(token: String, error: CustomDictionary.ValidationError)]) {
+        var outcome: (added: [CustomDictionary.Entry], rejected: [(token: String, error: CustomDictionary.ValidationError)]) = ([], [])
+        settings.mutate { cfg in
+            outcome = cfg.customDictionary.addBulk(rawInput)
+            for entry in outcome.added {
+                cfg.ignoreList.remove(entry.text)
+            }
+        }
+        return outcome
+    }
+
+    func removeCustomWord(_ entry: CustomDictionary.Entry) {
+        settings.mutate { $0.customDictionary.remove(entry.text, script: entry.script) }
+    }
+
+    func clearCustomDictionary() {
+        settings.mutate { $0.customDictionary.removeAll() }
+    }
+
     func setAutomation(_ automation: Automation, for app: AppIdentity) {
         guard let bundleID = app.bundleID else { return }
         settings.mutate { cfg in

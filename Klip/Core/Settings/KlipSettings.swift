@@ -118,6 +118,201 @@ nonisolated struct IgnoreList: Sendable, Codable, Hashable {
     }
 }
 
+nonisolated struct CustomDictionary: Sendable, Codable, Hashable, Lexicon {
+    nonisolated enum ValidationError: Error, Sendable, Hashable {
+        case empty
+        case tooShort
+        case noLetters
+        case mixedScript
+        case containsWhitespace
+
+        var message: String {
+            switch self {
+            case .empty:
+                return "Enter a word to add."
+            case .tooShort:
+                return "Word must be at least 2 characters."
+            case .noLetters:
+                return "Word must contain Thai or English letters."
+            case .mixedScript:
+                return "Mix of Thai and English letters is not supported."
+            case .containsWhitespace:
+                return "Spaces are not allowed inside a single dictionary word."
+            }
+        }
+    }
+
+    nonisolated struct Entry: Sendable, Codable, Hashable, Identifiable {
+        var text: String
+        var script: Script
+        var date: Date
+
+        var id: String {
+            "\(script.rawValue):\(CustomDictionary.normalize(text, script: script))"
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case entries
+    }
+
+    private(set) var entries: [Entry] = []
+    private var thaiIndex: Set<String> = []
+    private var latinIndex: Set<String> = []
+
+    var isEmpty: Bool {
+        entries.isEmpty
+    }
+
+    init(entries: [Entry] = []) {
+        self.entries = entries
+        rebuildIndex()
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.entries = try c.decodeIfPresent([Entry].self, forKey: .entries) ?? []
+        rebuildIndex()
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(entries, forKey: .entries)
+    }
+
+    static func == (lhs: CustomDictionary, rhs: CustomDictionary) -> Bool {
+        lhs.entries == rhs.entries
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(entries)
+    }
+
+    func contains(_ word: String, script: Script) -> Bool {
+        if isEmpty { return false }
+        let key = Self.normalize(word, script: script)
+        guard !key.isEmpty else { return false }
+        switch script {
+        case .thai:
+            return thaiIndex.contains(key)
+        case .latin:
+            return latinIndex.contains(key)
+        }
+    }
+
+    @discardableResult
+    mutating func add(_ raw: String, date: Date = Date()) -> Result<Entry, ValidationError> {
+        switch Self.validate(raw) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let (displayText, script)):
+            let key = Self.normalize(displayText, script: script)
+            let entry = Entry(text: displayText, script: script, date: date)
+            if let idx = entries.firstIndex(where: { $0.script == script && Self.normalize($0.text, script: script) == key }) {
+                entries[idx] = entry
+            } else {
+                entries.insert(entry, at: 0)
+            }
+            insertIntoIndex(key, script: script)
+            return .success(entry)
+        }
+    }
+
+    mutating func addBulk(
+        _ rawInput: String,
+        date: Date = Date()
+    ) -> (added: [Entry], rejected: [(token: String, error: ValidationError)]) {
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))
+        let tokens = rawInput.components(separatedBy: separators).filter { !$0.isEmpty }
+        var added: [Entry] = []
+        var rejected: [(token: String, error: ValidationError)] = []
+
+        for token in tokens {
+            switch add(token, date: date) {
+            case .success(let entry):
+                added.append(entry)
+            case .failure(let error):
+                rejected.append((token: token, error: error))
+            }
+        }
+        return (added, rejected)
+    }
+
+    mutating func remove(_ text: String, script: Script? = nil) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let script {
+            let key = Self.normalize(trimmed, script: script)
+            entries.removeAll { $0.script == script && Self.normalize($0.text, script: script) == key }
+        } else {
+            let thaiKey = Self.normalize(trimmed, script: .thai)
+            let latinKey = Self.normalize(trimmed, script: .latin)
+            entries.removeAll { entry in
+                let key = entry.script == .thai ? thaiKey : latinKey
+                return Self.normalize(entry.text, script: entry.script) == key
+            }
+        }
+        rebuildIndex()
+    }
+
+    mutating func removeAll() {
+        entries.removeAll()
+        thaiIndex.removeAll()
+        latinIndex.removeAll()
+    }
+
+    static func normalize(_ text: String, script: Script) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch script {
+        case .thai:
+            return trimmed.precomposedStringWithCanonicalMapping
+        case .latin:
+            return trimmed.lowercased()
+        }
+    }
+
+    static func validate(_ raw: String) -> Result<(displayText: String, script: Script), ValidationError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failure(.empty)
+        }
+        if trimmed.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }) {
+            return .failure(.containsWhitespace)
+        }
+        guard trimmed.unicodeScalars.count >= 2 else {
+            return .failure(.tooShort)
+        }
+        let profile = ScriptProfile(trimmed)
+        if profile.hasMixedLetters {
+            return .failure(.mixedScript)
+        }
+        if profile.thai > 0 {
+            return .success((trimmed.precomposedStringWithCanonicalMapping, .thai))
+        }
+        if profile.latin > 0 {
+            return .success((trimmed, .latin))
+        }
+        return .failure(.noLetters)
+    }
+
+    private mutating func insertIntoIndex(_ key: String, script: Script) {
+        switch script {
+        case .thai:
+            thaiIndex.insert(key)
+        case .latin:
+            latinIndex.insert(key)
+        }
+    }
+
+    private mutating func rebuildIndex() {
+        thaiIndex.removeAll(keepingCapacity: true)
+        latinIndex.removeAll(keepingCapacity: true)
+        for entry in entries {
+            insertIntoIndex(Self.normalize(entry.text, script: entry.script), script: entry.script)
+        }
+    }
+}
+
 nonisolated struct KlipSettings: Sendable, Codable, Hashable {
     var schemaVersion: Int = 3
     var autoFixEnabled: Bool = true
@@ -130,6 +325,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
     var convertHotkey: Hotkey = .defaultConvert
     var appRules: [AppRule] = AppRule.defaults
     var ignoreList: IgnoreList = IgnoreList()
+    var customDictionary: CustomDictionary = CustomDictionary()
 
     static let `default` = KlipSettings()
 
@@ -144,7 +340,8 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         layoutPair: LayoutPair = .kedmanee,
         convertHotkey: Hotkey = .defaultConvert,
         appRules: [AppRule] = AppRule.defaults,
-        ignoreList: IgnoreList = IgnoreList()
+        ignoreList: IgnoreList = IgnoreList(),
+        customDictionary: CustomDictionary = CustomDictionary()
     ) {
         self.schemaVersion = schemaVersion
         self.autoFixEnabled = autoFixEnabled
@@ -157,6 +354,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         self.convertHotkey = convertHotkey
         self.appRules = appRules
         self.ignoreList = ignoreList
+        self.customDictionary = customDictionary
     }
 
     init(from decoder: any Decoder) throws {
@@ -172,6 +370,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         self.convertHotkey = try c.decodeIfPresent(Hotkey.self, forKey: .convertHotkey) ?? .defaultConvert
         self.appRules = try c.decodeIfPresent([AppRule].self, forKey: .appRules) ?? AppRule.defaults
         self.ignoreList = try c.decodeIfPresent(IgnoreList.self, forKey: .ignoreList) ?? IgnoreList()
+        self.customDictionary = try c.decodeIfPresent(CustomDictionary.self, forKey: .customDictionary) ?? CustomDictionary()
     }
 
     func automation(for bundleID: String?) -> Automation {

@@ -244,4 +244,41 @@ struct SystemLexiconTests {
         let delimResp = session.handle(.delimiter(.space), in: thCtx)
         #expect(delimResp.disposition == .pass)
     }
+
+    @MainActor
+    @Test func customDictionaryPersistsThroughSettingsStoreAndRealDetector() throws {
+        let suiteName = "klip.customdict.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store1 = SettingsStore(defaults: defaults)
+        store1.mutate { cfg in
+            _ = cfg.customDictionary.addBulk("supabase, งื้อ")
+        }
+
+        let store2 = SettingsStore(defaults: defaults)
+        #expect(store2.value.customDictionary.entries.count == 2)
+        #expect(store2.value.customDictionary.contains("Supabase", script: .latin))
+        #expect(store2.value.customDictionary.contains("งื้อ", script: .thai))
+
+        let legacyJSON = Data("{\"schemaVersion\":3,\"autoFixEnabled\":true}".utf8)
+        let decodedLegacy = try JSONDecoder().decode(KlipSettings.self, from: legacyJSON)
+        #expect(decodedLegacy.customDictionary.isEmpty)
+
+        let det = realDetector
+        #expect(!det.evaluateText("หียฟิฟหำ", pair: .kedmanee).decision.shouldFix)
+        #expect(!det.evaluateText("'nhv", pair: .kedmanee).decision.shouldFix)
+
+        let custom = store2.value.customDictionary
+        let supabaseVerdict = det.evaluateText("หียฟิฟหำ", pair: .kedmanee, customDictionary: custom)
+        #expect(supabaseVerdict.decision.shouldFix)
+        #expect(supabaseVerdict.candidate.text == "supabase")
+
+        let thaiVerdict = det.evaluateText("'nhv", pair: .kedmanee, customDictionary: custom)
+        #expect(thaiVerdict.decision.shouldFix)
+        #expect(thaiVerdict.candidate.text == "งื้อ")
+
+        #expect(det.evaluateText("supabase", pair: .kedmanee, customDictionary: custom).decision == .keep(.alreadyValidInSource))
+        #expect(det.evaluateText("งื้อ", pair: .kedmanee, customDictionary: custom).decision == .keep(.alreadyValidInSource))
+    }
 }

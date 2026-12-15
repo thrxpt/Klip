@@ -121,6 +121,7 @@ nonisolated enum DecisionPolicy {
         candidate: Analysis,
         scalarCount: Int,
         isIgnored: Bool,
+        customDictionary: CustomDictionary = .init(),
         commonShortWords: Set<String> = SupplementalWords.commonShortWords
     ) -> Decision {
         if scalarCount < 2 {
@@ -160,10 +161,13 @@ nonisolated enum DecisionPolicy {
             return .keep(.candidateUnknown)
         }
 
-        // Apply 2-character safety dampening unless the candidate is a high-frequency 2-letter word.
+        // Apply 2-character safety dampening unless the candidate is a high-frequency 2-letter word or custom word.
         if scalarCount == 2 {
             let core = candidateCore(candidate.text, script: candidate.layout.script)
-            let isCommonShort = commonShortWords.contains(core) || commonShortWords.contains(core.lowercased())
+            let isCommonShort = commonShortWords.contains(core) ||
+                commonShortWords.contains(core.lowercased()) ||
+                customDictionary.contains(core, script: candidate.layout.script) ||
+                customDictionary.contains(candidate.text, script: candidate.layout.script)
             if isCommonShort {
                 return .fix(confidence: confidence)
             }
@@ -184,6 +188,15 @@ nonisolated enum DecisionPolicy {
     }
 }
 
+nonisolated private struct OverlayLexicon: Lexicon {
+    let custom: CustomDictionary
+    let base: any Lexicon
+
+    func contains(_ word: String, script: Script) -> Bool {
+        custom.contains(word, script: script) || base.contains(word, script: script)
+    }
+}
+
 nonisolated struct LayoutDetector: Sendable {
     let lexicon: any Lexicon
     let segmenter: any WordSegmenter
@@ -196,7 +209,8 @@ nonisolated struct LayoutDetector: Sendable {
     func evaluate(
         _ word: TypedWord,
         pair: LayoutPair,
-        ignore: IgnoreList = .init()
+        ignore: IgnoreList = .init(),
+        customDictionary: CustomDictionary = .init()
     ) -> Verdict {
         let converter = TextConverter(pair: pair)
         let typedText = converter.render(word.strokes, on: word.layout)
@@ -209,7 +223,8 @@ nonisolated struct LayoutDetector: Sendable {
             candidateText: candidateText,
             targetLayout: targetLayout,
             scalarCount: word.strokes.count,
-            ignore: ignore
+            ignore: ignore,
+            customDictionary: customDictionary
         )
     }
 
@@ -219,15 +234,17 @@ nonisolated struct LayoutDetector: Sendable {
     func evaluateMidWord(
         _ word: TypedWord,
         pair: LayoutPair,
-        ignore: IgnoreList = .init()
+        ignore: IgnoreList = .init(),
+        customDictionary: CustomDictionary = .init()
     ) -> Verdict {
         let converter = TextConverter(pair: pair)
         let typedText = converter.render(word.strokes, on: word.layout)
         let targetLayout = pair.other(than: word.layout)
         let candidateText = converter.render(word.strokes, on: targetLayout)
 
-        let asTyped = analyze(typedText, layout: word.layout)
-        let candidate = analyze(candidateText, layout: targetLayout)
+        let asTyped = analyze(typedText, layout: word.layout, customDictionary: customDictionary)
+        let candidate = analyze(candidateText, layout: targetLayout, customDictionary: customDictionary)
+        let effectiveLexicon = OverlayLexicon(custom: customDictionary, base: lexicon)
 
         let decision: Decision
         if word.strokes.count < 3 {
@@ -245,7 +262,7 @@ nonisolated struct LayoutDetector: Sendable {
         } else {
             let prefixStructure: StructureVerdict = switch word.layout.script {
             case .latin:
-                LatinOrthography.checkPrefix(typedText, lexicon: lexicon)
+                LatinOrthography.checkPrefix(typedText, lexicon: effectiveLexicon)
             case .thai:
                 ThaiOrthography.checkPrefix(typedText)
             }
@@ -273,7 +290,8 @@ nonisolated struct LayoutDetector: Sendable {
         _ text: String,
         pair: LayoutPair,
         directionHint: ConversionDirection? = nil,
-        ignore: IgnoreList = .init()
+        ignore: IgnoreList = .init(),
+        customDictionary: CustomDictionary = .init()
     ) -> Verdict {
         let converter = TextConverter(pair: pair)
         let direction = directionHint ?? converter.inferDirection(for: text)
@@ -287,16 +305,21 @@ nonisolated struct LayoutDetector: Sendable {
             candidateText: candidateText,
             targetLayout: targetLayout,
             scalarCount: text.unicodeScalars.count,
-            ignore: ignore
+            ignore: ignore,
+            customDictionary: customDictionary
         )
     }
 
-    func analyze(_ text: String, layout: LayoutID) -> Analysis {
+    func analyze(
+        _ text: String,
+        layout: LayoutID,
+        customDictionary: CustomDictionary = .init()
+    ) -> Analysis {
         switch layout.script {
         case .latin:
-            return analyzeLatin(text, layout: layout)
+            return analyzeLatin(text, layout: layout, customDictionary: customDictionary)
         case .thai:
-            return analyzeThai(text, layout: layout)
+            return analyzeThai(text, layout: layout, customDictionary: customDictionary)
         }
     }
 
@@ -306,17 +329,19 @@ nonisolated struct LayoutDetector: Sendable {
         candidateText: String,
         targetLayout: LayoutID,
         scalarCount: Int,
-        ignore: IgnoreList
+        ignore: IgnoreList,
+        customDictionary: CustomDictionary
     ) -> Verdict {
-        let asTyped = analyze(typedText, layout: sourceLayout)
-        let candidate = analyze(candidateText, layout: targetLayout)
+        let asTyped = analyze(typedText, layout: sourceLayout, customDictionary: customDictionary)
+        let candidate = analyze(candidateText, layout: targetLayout, customDictionary: customDictionary)
         let isIgnored = ignore.contains(typedText) || ignore.contains(candidateText)
 
         let decision = DecisionPolicy.decide(
             asTyped: asTyped,
             candidate: candidate,
             scalarCount: scalarCount,
-            isIgnored: isIgnored
+            isIgnored: isIgnored,
+            customDictionary: customDictionary
         )
         let explanation = buildExplanation(
             asTyped: asTyped,
@@ -331,8 +356,50 @@ nonisolated struct LayoutDetector: Sendable {
         )
     }
 
-    private func analyzeLatin(_ text: String, layout: LayoutID) -> Analysis {
+    private func matchesCustomDictionary(
+        _ text: String,
+        script: Script,
+        in customDictionary: CustomDictionary
+    ) -> Bool {
+        if customDictionary.isEmpty { return false }
+        if customDictionary.contains(text, script: script) {
+            return true
+        }
+        let balanced = ThaiOrthography.stripBalancedOuterPunctuation(text)
+        if balanced != text, customDictionary.contains(balanced, script: script) {
+            return true
+        }
+        if script == .latin {
+            var scalars = Array(balanced.unicodeScalars)
+            while let last = scalars.last,
+                  last == "." || last == "," || last == "!" || last == "?" {
+                scalars.removeLast()
+            }
+            let strippedTrailing = String(String.UnicodeScalarView(scalars))
+            if strippedTrailing != balanced,
+               customDictionary.contains(strippedTrailing, script: .latin) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func analyzeLatin(
+        _ text: String,
+        layout: LayoutID,
+        customDictionary: CustomDictionary
+    ) -> Analysis {
         let protectedReason = LatinOrthography.isProtected(text)
+        if matchesCustomDictionary(text, script: .latin, in: customDictionary) {
+            return Analysis(
+                text: text,
+                layout: layout,
+                structure: .valid,
+                lexical: .word,
+                protectedReason: protectedReason
+            )
+        }
+
         let structure = LatinOrthography.check(text)
 
         guard structure.isValid else {
@@ -345,15 +412,16 @@ nonisolated struct LayoutDetector: Sendable {
             )
         }
 
+        let effectiveLexicon = OverlayLexicon(custom: customDictionary, base: lexicon)
         let core = LatinOrthography.core(of: text)
         let lexical: LexicalVerdict
         if core.isEmpty {
             lexical = .unknown
         } else if core.unicodeScalars.allSatisfy({ (0x30...0x39).contains($0.value) }) {
             lexical = .numeric
-        } else if lexicon.contains(core, script: .latin) {
+        } else if effectiveLexicon.contains(core, script: .latin) {
             lexical = .word
-        } else if let compoundParts = checkLatinCompound(core) {
+        } else if let compoundParts = checkLatinCompound(core, lexicon: effectiveLexicon) {
             lexical = .compound(compoundParts)
         } else {
             lexical = .unknown
@@ -368,7 +436,7 @@ nonisolated struct LayoutDetector: Sendable {
         )
     }
 
-    private func checkLatinCompound(_ core: String) -> [String]? {
+    private func checkLatinCompound(_ core: String, lexicon: any Lexicon) -> [String]? {
         if core.contains("-") {
             let parts = core.split(separator: "-").map(String.init)
             if parts.count >= 2 && parts.allSatisfy({ lexicon.contains($0, script: .latin) }) {
@@ -384,9 +452,23 @@ nonisolated struct LayoutDetector: Sendable {
         return nil
     }
 
-    private func analyzeThai(_ text: String, layout: LayoutID) -> Analysis {
+    private func analyzeThai(
+        _ text: String,
+        layout: LayoutID,
+        customDictionary: CustomDictionary
+    ) -> Analysis {
         let profile = ScriptProfile(text)
         let protectedReason = profile.hasMixedLetters ? "mixed Thai and Latin letters" : nil
+        if matchesCustomDictionary(text, script: .thai, in: customDictionary) {
+            return Analysis(
+                text: text,
+                layout: layout,
+                structure: .valid,
+                lexical: .word,
+                protectedReason: protectedReason
+            )
+        }
+
         let structure = ThaiOrthography.check(text)
 
         guard structure.isValid else {
@@ -408,7 +490,8 @@ nonisolated struct LayoutDetector: Sendable {
             return Analysis(text: text, layout: layout, structure: structure, lexical: .numeric, protectedReason: protectedReason)
         }
 
-        if lexicon.contains(core, script: .thai) {
+        let effectiveLexicon = OverlayLexicon(custom: customDictionary, base: lexicon)
+        if effectiveLexicon.contains(core, script: .thai) {
             return Analysis(text: text, layout: layout, structure: structure, lexical: .word, protectedReason: protectedReason)
         }
 
@@ -422,7 +505,7 @@ nonisolated struct LayoutDetector: Sendable {
         let totalScalars = rawSegments.reduce(0) { $0 + $1.unicodeScalars.count }
 
         for segment in rawSegments {
-            if lexicon.contains(segment, script: .thai) {
+            if effectiveLexicon.contains(segment, script: .thai) {
                 knownSegments.append(segment)
                 knownScalars += segment.unicodeScalars.count
             }

@@ -15,11 +15,16 @@ struct SettingsView: View {
                     Label("Apps", systemImage: "app.badge.checkmark")
                 }
 
+            CustomDictionaryView(model: model)
+                .tabItem {
+                    Label("Dictionary", systemImage: "character.book.closed")
+                }
+
             IgnoredWordsView(model: model)
                 .tabItem {
                     Label("Ignored Words", systemImage: "text.badge.minus")
                 }
         }
-        .frame(width: 520, height: 430)
+        .frame(width: 540, height: 440)
     }
 }

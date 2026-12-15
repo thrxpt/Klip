@@ -325,4 +325,52 @@ struct TypingSessionTests {
         #expect(offResp.disposition == .pass)
         #expect(session.state == .suspended(.appExcluded))
     }
+
+    @Test func customDictionaryWorksInLiveTypingSessionMidWordAndOnSpace() {
+        var settings = KlipSettings.default
+        _ = settings.customDictionary.addBulk("klip, งื้อ")
+
+        var session = TypingSession(detector: testDetector, settings: settings)
+        let enCtx = enContext()
+        let thCtx = InputContext(automation: .auto, secureInput: false, activeLayout: .thaiKedmanee)
+
+        // "าสรย" -> "klip" triggers instant mid-word fix because Thai leading vowel at index 0 violates Thai orthography.
+        let klipKeys = TypedKey.typing("าสรย", on: .thaiKedmanee)
+        for key in klipKeys.dropLast() {
+            #expect(session.handle(.key(key), in: thCtx).disposition == .pass)
+        }
+        let triggerResp = session.handle(.key(klipKeys.last!), in: thCtx)
+        #expect(triggerResp.disposition == .swallow)
+        #expect(triggerResp.output == [.deleteBackward(3), .insertText("klip")])
+        #expect(triggerResp.sideEffects.contains(.selectInputSource(.latinQWERTY)))
+
+        // Reverting immediately teaches ignoreList, which wins over the custom dictionary.
+        let revertResp = session.handle(.backspace, in: enCtx)
+        #expect(revertResp.disposition == .swallow)
+        #expect(revertResp.output == [.deleteBackward(4), .insertText("าสรย")])
+        #expect(revertResp.sideEffects.contains(.learnIgnore("าสรย")))
+        #expect(session.settings.ignoreList.contains("าสรย"))
+
+        for key in TypedKey.typing("าสรย", on: .thaiKedmanee) {
+            #expect(session.handle(.key(key), in: thCtx).disposition == .pass)
+        }
+        #expect(session.handle(.delimiter(.space), in: thCtx).disposition == .pass)
+
+        // "'nhv" -> "งื้อ" fixes on Space delimiter cleanly in a live session.
+        var spaceSession = TypingSession(detector: testDetector, settings: settings)
+        for key in TypedKey.typing("'nhv", on: .latinQWERTY) {
+            #expect(spaceSession.handle(.key(key), in: enCtx).disposition == .pass)
+        }
+        let spaceResp = spaceSession.handle(.delimiter(.space), in: enCtx)
+        #expect(spaceResp.disposition == .swallow)
+        #expect(spaceResp.output == [.deleteBackward(4), .insertText("งื้อ ")])
+        #expect(spaceResp.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
+
+        // Removing "klip" from customDictionary disables future conversion of "าสรย".
+        spaceSession.settings.customDictionary.remove("klip")
+        for key in TypedKey.typing("าสรย", on: .thaiKedmanee) {
+            #expect(spaceSession.handle(.key(key), in: thCtx).disposition == .pass)
+        }
+        #expect(spaceSession.handle(.delimiter(.space), in: thCtx).disposition == .pass)
+    }
 }

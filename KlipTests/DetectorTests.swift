@@ -145,4 +145,101 @@ struct DetectorTests {
             #expect(!midDet.evaluateMidWord(word, pair: .kedmanee).decision.shouldFix, "Must wait on prefix \(prefix)")
         }
     }
+
+    @Test func customDictionaryValidationAndIndexBehavior() throws {
+        var dict = CustomDictionary()
+        #expect(dict.isEmpty)
+
+        if case .success(let entry) = dict.add("Klip") {
+            #expect(entry.text == "Klip")
+            #expect(entry.script == .latin)
+        } else {
+            Issue.record("Expected adding 'Klip' to succeed")
+        }
+        #expect(dict.contains("klip", script: .latin))
+        #expect(dict.contains("KLIP", script: .latin))
+        #expect(!dict.contains("klip", script: .thai))
+
+        _ = dict.add("klip")
+        #expect(dict.entries.count == 1)
+        #expect(dict.entries.first?.text == "klip")
+
+        #expect(dict.add("") == .failure(.empty))
+        #expect(dict.add("   ") == .failure(.empty))
+        #expect(dict.add("a") == .failure(.tooShort))
+        #expect(dict.add("ก") == .failure(.tooShort))
+        #expect(dict.add("12345") == .failure(.noLetters))
+        #expect(dict.add("!@#") == .failure(.noLetters))
+        #expect(dict.add("แอปKlip") == .failure(.mixedScript))
+        #expect(dict.add("hello world") == .failure(.containsWhitespace))
+
+        let bulk = dict.addBulk("supabase, งื้อ, a, next.js\nweb3")
+        #expect(bulk.added.map(\.text) == ["supabase", "งื้อ", "next.js", "web3"])
+        #expect(bulk.rejected.count == 1)
+        #expect(bulk.rejected[0].token == "a")
+        #expect(bulk.rejected[0].error == .tooShort)
+        #expect(dict.contains("งื้อ", script: .thai))
+        #expect(dict.contains("NEXT.JS", script: .latin))
+
+        let encoded = try JSONEncoder().encode(dict)
+        let decoded = try JSONDecoder().decode(CustomDictionary.self, from: encoded)
+        #expect(decoded.contains("supabase", script: .latin))
+        #expect(decoded.contains("งื้อ", script: .thai))
+        #expect(decoded.contains("web3", script: .latin))
+
+        dict.remove("klip")
+        #expect(!dict.contains("klip", script: .latin))
+        dict.removeAll()
+        #expect(dict.isEmpty)
+    }
+
+    @Test func customDictionaryEnablesAutoFixAndSourceProtection() {
+        let det = detector
+        var custom = CustomDictionary()
+        _ = custom.addBulk("klip, Supabase, งื้อ, web3, next.js, ts")
+
+        for wrong in ["าสรย", "หียฟิฟหำ", "'nhv", "ไำิ_", "ืำปะใ่ห", "ะห"] {
+            #expect(!det.evaluateText(wrong, pair: .kedmanee).decision.shouldFix, "Baseline should not fix \(wrong)")
+        }
+
+        let klipVerdict = det.evaluateText("าสรย", pair: .kedmanee, customDictionary: custom)
+        #expect(klipVerdict.decision == .fix(confidence: .high))
+        #expect(klipVerdict.candidate.text == "klip")
+
+        let supabaseVerdict = det.evaluateText("หียฟิฟหำ", pair: .kedmanee, customDictionary: custom)
+        #expect(supabaseVerdict.decision == .fix(confidence: .medium))
+        #expect(supabaseVerdict.candidate.text == "supabase")
+
+        let thaiSlangVerdict = det.evaluateText("'nhv", pair: .kedmanee, customDictionary: custom)
+        #expect(thaiSlangVerdict.decision == .fix(confidence: .medium))
+        #expect(thaiSlangVerdict.candidate.text == "งื้อ")
+
+        let web3Verdict = det.evaluateText("ไำิ_", pair: .kedmanee, customDictionary: custom)
+        #expect(web3Verdict.decision == .fix(confidence: .high))
+        #expect(web3Verdict.candidate.text == "web3")
+
+        let nextJsVerdict = det.evaluateText("ืำปะใ่ห", pair: .kedmanee, customDictionary: custom)
+        #expect(nextJsVerdict.decision == .fix(confidence: .high))
+        #expect(nextJsVerdict.candidate.text == "next.js")
+
+        // 2-letter custom words stay at full confidence rather than being downgraded like unknown short words.
+        let twoCharVerdict = det.evaluateText("ะห", pair: .kedmanee, customDictionary: custom)
+        #expect(twoCharVerdict.decision == .fix(confidence: .high))
+        #expect(twoCharVerdict.candidate.text == "ts")
+
+        for nativeWord in ["klip", "Supabase", "งื้อ", "web3", "next.js", "next.js."] {
+            let keepVerdict = det.evaluateText(nativeWord, pair: .kedmanee, customDictionary: custom)
+            #expect(keepVerdict.decision == .keep(.alreadyValidInSource), "Expected source protection for \(nativeWord)")
+        }
+
+        // Unmatched leading brackets must never be stripped to match a custom dictionary entry.
+        let unmatchedAnalysis = det.analyze("[web3", layout: .latinQWERTY, customDictionary: custom)
+        #expect(unmatchedAnalysis.lexical == .notChecked)
+
+        // IgnoreList still takes precedence over custom dictionary fixes.
+        var ignore = IgnoreList()
+        ignore.add("าสรย", learned: true)
+        let ignoredVerdict = det.evaluateText("าสรย", pair: .kedmanee, ignore: ignore, customDictionary: custom)
+        #expect(ignoredVerdict.decision == .keep(.ignored))
+    }
 }
