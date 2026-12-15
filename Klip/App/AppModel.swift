@@ -1,0 +1,268 @@
+import AppKit
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+final class AppModel {
+    enum EngineStatus: Equatable {
+        case needsAccessibility
+        case starting
+        case running
+        case suspended(SuspendReason)
+        case failed(String)
+
+        var label: String {
+            switch self {
+            case .needsAccessibility: return "Accessibility Required"
+            case .starting: return "Starting…"
+            case .running: return "Active"
+            case .suspended(.secureInput): return "Paused (Secure Input)"
+            case .suspended(.appExcluded): return "Paused in Current App"
+            case .suspended(.unsupportedLayout): return "Unsupported Keyboard Layout"
+            case .failed(let message): return "Error: \(message)"
+            }
+        }
+
+        var symbolName: String {
+            switch self {
+            case .running: return "keyboard"
+            case .starting: return "keyboard.badge.ellipsis"
+            case .needsAccessibility, .failed: return "keyboard.badge.exclamationmark"
+            case .suspended(.secureInput): return "lock.fill"
+            case .suspended(.appExcluded), .suspended(.unsupportedLayout): return "pause.circle"
+            }
+        }
+    }
+
+    let settings: SettingsStore
+    let history = ConversionHistory(capacity: 50)
+    let permissions = PermissionMonitor()
+    let inputSources = InputSourceController()
+    let frontmostApps = FrontmostAppObserver()
+    let loginItem = LoginItemController()
+    let lexicon = DictionaryServicesLexicon.shared
+    let segmenter = NLWordSegmenter()
+
+    private(set) var status: EngineStatus = .needsAccessibility
+    private(set) var isThaiDictionaryAvailable: Bool = true
+    private(set) var launchAtLogin: Bool = false
+
+    private let selectionConverter = SelectionConverter()
+    private var engine: LiveEngine?
+    private var effectsTask: Task<Void, Never>?
+
+    var isRunningUnderTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    var playgroundDetector: LayoutDetector {
+        LayoutDetector(lexicon: lexicon, segmenter: segmenter)
+    }
+
+    var isThaiDictionaryReady: Bool {
+        isThaiDictionaryAvailable
+    }
+
+    init(startServices: Bool = true) {
+        self.settings = SettingsStore()
+        self.launchAtLogin = loginItem.isEnabled
+
+        guard startServices, !isRunningUnderTests else { return }
+
+        settings.onChange = { [weak self] newSettings in
+            self?.engine?.update(settings: newSettings)
+        }
+
+        frontmostApps.observeChanges { [weak self] app in
+            self?.engine?.update(frontmost: app)
+            self?.refreshPassiveStatus()
+        }
+
+        inputSources.observeChanges { [weak self] layout in
+            guard let self else { return }
+            self.engine?.update(activeLayout: layout)
+            self.engine?.notifyInputSourceSwitched()
+            self.refreshPassiveStatus()
+        }
+
+        Task.detached(priority: .utility) { [weak self] in
+            let lex = DictionaryServicesLexicon.shared
+            lex.warmUp()
+            let thaiReady = lex.isThaiDictionaryAvailable
+            await MainActor.run {
+                self?.isThaiDictionaryAvailable = thaiReady
+            }
+        }
+
+        bootEngineOrPollPermissions()
+    }
+
+    func bootEngineOrPollPermissions() {
+        permissions.refresh()
+        if permissions.isAccessibilityGranted {
+            startEngine()
+        } else {
+            status = .needsAccessibility
+            permissions.startPollingUntilGranted { [weak self] in
+                self?.startEngine()
+            }
+        }
+    }
+
+    func startEngine() {
+        guard engine == nil else {
+            refreshPassiveStatus()
+            return
+        }
+        guard permissions.isAccessibilityGranted else {
+            status = .needsAccessibility
+            return
+        }
+
+        status = .starting
+        let live = LiveEngine(
+            settings: settings.value,
+            lexicon: lexicon,
+            segmenter: segmenter,
+            frontmost: frontmostApps.current,
+            activeLayout: inputSources.currentLayout
+        )
+
+        do {
+            try live.start()
+            self.engine = live
+            refreshPassiveStatus()
+            listenToEffects(from: live)
+        } catch {
+            self.engine = nil
+            status = .failed(error.localizedDescription)
+        }
+    }
+
+    func restartEngine() {
+        stopEngine()
+        bootEngineOrPollPermissions()
+    }
+
+    func stopEngine() {
+        effectsTask?.cancel()
+        effectsTask = nil
+        engine?.stop()
+        engine = nil
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        if loginItem.setEnabled(enabled) {
+            launchAtLogin = loginItem.isEnabled
+        }
+    }
+
+    func ignoreWord(_ text: String, learned: Bool = false) {
+        settings.mutate { $0.ignoreList.add(text, learned: learned) }
+    }
+
+    func removeIgnoredWord(_ text: String) {
+        settings.mutate { $0.ignoreList.remove(text) }
+    }
+
+    func setAutomation(_ automation: Automation, for app: AppIdentity) {
+        guard let bundleID = app.bundleID else { return }
+        settings.mutate { cfg in
+            if let idx = cfg.appRules.firstIndex(where: { $0.bundleID == bundleID }) {
+                if automation == .auto {
+                    cfg.appRules.remove(at: idx)
+                } else {
+                    cfg.appRules[idx].automation = automation
+                }
+            } else if automation != .auto {
+                cfg.appRules.append(AppRule(bundleID: bundleID, displayName: app.name, automation: automation))
+            }
+        }
+        refreshPassiveStatus()
+    }
+
+    func toggleManualOnlyForFrontmostApp() {
+        guard let app = frontmostApps.current, let bundleID = app.bundleID else { return }
+        let current = settings.value.automation(for: bundleID)
+        let next: Automation = (current == .manualOnly) ? .auto : .manualOnly
+        setAutomation(next, for: app)
+    }
+
+    private func listenToEffects(from live: LiveEngine) {
+        effectsTask?.cancel()
+        effectsTask = Task { [weak self] in
+            for await effect in live.sideEffects {
+                guard let self, !Task.isCancelled else { break }
+                await self.handle(effect)
+            }
+        }
+    }
+
+    private func handle(_ effect: SessionSideEffect) async {
+        switch effect {
+        case .selectInputSource(let layout):
+            if settings.value.switchInputSourceAfterFix {
+                if !inputSources.select(layout) {
+                    engine?.notifyInputSourceSwitched()
+                } else {
+                    // DistributedNotification arrives slightly asynchronously; release hold cleanly if delayed.
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(30))
+                        self?.engine?.notifyInputSourceSwitched()
+                    }
+                }
+            } else {
+                engine?.notifyInputSourceSwitched()
+            }
+
+        case .learnIgnore(let text):
+            settings.mutate { $0.ignoreList.add(text, learned: true) }
+
+        case .convertSelection:
+            let appName = frontmostApps.current?.name
+            let (outcome, targetLayout) = await selectionConverter.convertSelection(
+                pair: settings.value.layoutPair,
+                appName: appName
+            )
+            switch outcome {
+            case .convertedViaAX(let summary), .convertedViaPaste(let summary):
+                history.recordSelection(summary)
+                if settings.value.switchInputSourceAfterFix, let targetLayout {
+                    _ = inputSources.select(targetLayout)
+                }
+            case .nothingSelected:
+                break
+            }
+
+        case .report(let report):
+            history.record(report, frontmostAppName: frontmostApps.current?.name)
+            if case .suspended(let reason) = report {
+                status = .suspended(reason)
+            } else if engine != nil {
+                refreshPassiveStatus()
+            }
+        }
+    }
+
+    private func refreshPassiveStatus() {
+        guard permissions.isAccessibilityGranted else {
+            status = .needsAccessibility
+            return
+        }
+        guard engine != nil else {
+            status = .starting
+            return
+        }
+        if let bundleID = frontmostApps.current?.bundleID,
+           settings.value.automation(for: bundleID) == .off {
+            status = .suspended(.appExcluded)
+            return
+        }
+        if inputSources.currentLayout == nil && !inputSources.availableLayouts.isEmpty {
+            status = .suspended(.unsupportedLayout)
+            return
+        }
+        status = .running
+    }
+}
