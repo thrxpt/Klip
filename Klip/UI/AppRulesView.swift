@@ -14,6 +14,7 @@ struct AppRulesView: View {
                     Text("Control whether Klip fixes automatically, only via hotkey, or stays off per application.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
             }
@@ -103,6 +104,7 @@ struct AppRulesView: View {
             }
             .padding([.horizontal, .bottom], 16)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func chooseAppPanel() {
