@@ -351,8 +351,8 @@ nonisolated struct TypingSession: Sendable {
             return .pass
 
         case .fixed(let record):
-            // Instant mid-word fixes (delimiter == nil) do not hijack plain Backspace; Shift+Backspace reverts them.
-            guard settings.revertOnBackspace, record.delimiter == .space else {
+            // Revert-and-learn fires only immediately after an automatic fix, not after manual Shift+Backspace toggles.
+            guard settings.revertOnBackspace, record.origin == .auto else {
                 state = .idle
                 return .pass
             }
@@ -507,6 +507,7 @@ nonisolated struct TypingSession: Sendable {
             sideEffects.append(.selectInputSource(originalLayout))
         }
         if record.origin == .auto {
+            settings.ignoreList.add(originalText, learned: true)
             sideEffects.append(.learnIgnore(originalText))
         }
         let summary = FixSummary(

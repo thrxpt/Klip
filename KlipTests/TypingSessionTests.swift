@@ -22,6 +22,55 @@ struct TypingSessionTests {
         #expect(KlipSettings.default.convertHotkey == .shiftBackspace)
     }
 
+    @Test func plainBackspacePassesAfterInstantFixWhenRevertOnBackspaceDisabled() {
+        var settings = KlipSettings.default
+        settings.revertOnBackspace = false
+        var session = TypingSession(detector: testDetector, settings: settings)
+        let ctx = enContext()
+
+        let keys = TypedKey.typing("l;ylfu", on: .latinQWERTY)
+        for key in keys.dropLast() {
+            #expect(session.handle(.key(key), in: ctx).disposition == .pass)
+        }
+        let triggerResp = session.handle(.key(keys.last!), in: ctx)
+        #expect(triggerResp.disposition == .swallow)
+
+        let backspaceResp = session.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(backspaceResp.disposition == .pass)
+        #expect(!session.settings.ignoreList.contains("l;ylfu"))
+    }
+
+    @Test func learnedTokensPreserveEdgePunctuation() {
+        var directIgnore = IgnoreList()
+        directIgnore.add("8iy[", learned: true)
+        #expect(directIgnore.contains("8iy["))
+        #expect(!directIgnore.contains("8iy"))
+
+        var settings = KlipSettings.default
+        settings.instantAutoFix = false
+        var session = TypingSession(detector: testDetector, settings: settings)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("8iy[", on: .latinQWERTY) {
+            #expect(session.handle(.key(key), in: ctx).disposition == .pass)
+        }
+        let spaceResp = session.handle(.delimiter(.space), in: ctx)
+        #expect(spaceResp.disposition == .swallow)
+        #expect(spaceResp.output == [.deleteBackward(4), .insertText("ครับ ")])
+
+        let revertResp = session.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(revertResp.disposition == .swallow)
+        #expect(revertResp.output == [.deleteBackward(5), .insertText("8iy[")])
+        #expect(revertResp.sideEffects.contains(.learnIgnore("8iy[")))
+        #expect(session.settings.ignoreList.contains("8iy["))
+
+        for key in TypedKey.typing("8iy[", on: .latinQWERTY) {
+            #expect(session.handle(.key(key), in: ctx).disposition == .pass)
+        }
+        let secondSpaceResp = session.handle(.delimiter(.space), in: ctx)
+        #expect(secondSpaceResp.disposition == .pass)
+    }
+
     @Test func instantMidWordAutoFixSupportsFourConsecutiveShiftBackspaceToggles() {
         var session = TypingSession(detector: testDetector, settings: .default)
         let ctx = enContext()
@@ -37,10 +86,20 @@ struct TypingSessionTests {
         #expect(triggerResp.output == [.deleteBackward(5), .insertText("สวัสดี")])
         #expect(triggerResp.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
 
-        // Plain Backspace after an instant fix passes through so normal editing still works.
         var plainBackspaceSession = session
         let plainBackspace = plainBackspaceSession.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
-        #expect(plainBackspace.disposition == .pass)
+        #expect(plainBackspace.disposition == .swallow)
+        #expect(plainBackspace.output == [.deleteBackward(6), .insertText("l;ylfu")])
+        #expect(plainBackspace.sideEffects.contains(.selectInputSource(.latinQWERTY)))
+        #expect(plainBackspace.sideEffects.contains(.learnIgnore("l;ylfu")))
+        #expect(plainBackspaceSession.settings.ignoreList.contains("l;ylfu"))
+
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            let retypeResp = plainBackspaceSession.handle(.key(key), in: ctx)
+            #expect(retypeResp.disposition == .pass)
+        }
+        let ignoredDelim = plainBackspaceSession.handle(.delimiter(.space), in: ctx)
+        #expect(ignoredDelim.disposition == .pass)
 
         let toggle1 = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
         #expect(toggle1.disposition == .swallow)
@@ -52,6 +111,10 @@ struct TypingSessionTests {
         #expect(toggle2.disposition == .swallow)
         #expect(toggle2.output == [.deleteBackward(6), .insertText("สวัสดี")])
         #expect(toggle2.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
+
+        var manualBackspaceSession = session
+        let manualBackspace = manualBackspaceSession.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(manualBackspace.disposition == .pass)
 
         let toggle3 = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
         #expect(toggle3.disposition == .swallow)

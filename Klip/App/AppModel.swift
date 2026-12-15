@@ -236,21 +236,21 @@ final class AppModel {
                 appName: appName
             )
             switch outcome {
-            case .convertedViaAX(let summary):
-                history.recordSelection(summary)
+            case .convertedViaAX(let rawSummary):
+                let summary = finalizeSelectionSummary(rawSummary, appName: appName)
                 if settings.value.showConversionPopup && !isRunningUnderTests {
                     popup.show(summary, hotkeyDisplay: settings.value.convertHotkey.displayString)
                 }
                 if settings.value.switchInputSourceAfterFix, let targetLayout {
                     _ = inputSources.select(targetLayout)
                 }
-            case .convertedViaCaretAX(let summary), .convertedViaPaste(let summary):
-                history.recordSelection(summary)
+            case .convertedViaCaretAX(let rawSummary), .convertedViaPaste(let rawSummary):
+                let summary = finalizeSelectionSummary(rawSummary, appName: appName)
                 engine?.seedPastedConversion(
-                    original: summary.original,
-                    replacement: summary.replacement,
-                    sourceLayout: summary.sourceLayout,
-                    targetLayout: summary.targetLayout
+                    original: rawSummary.original,
+                    replacement: rawSummary.replacement,
+                    sourceLayout: rawSummary.sourceLayout,
+                    targetLayout: rawSummary.targetLayout
                 )
                 if settings.value.showConversionPopup && !isRunningUnderTests {
                     popup.show(summary, hotkeyDisplay: settings.value.convertHotkey.displayString)
@@ -276,6 +276,36 @@ final class AppModel {
                 status = .suspended(reason)
             }
         }
+    }
+
+    private func finalizeSelectionSummary(_ summary: FixSummary, appName: String?) -> FixSummary {
+        let origTrimmed = summary.original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let repTrimmed = summary.replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let latest = history.items.first,
+           latest.origin == .auto,
+           !latest.reverted,
+           Date().timeIntervalSince(latest.timestamp) <= 30,
+           latest.replacement.trimmingCharacters(in: .whitespacesAndNewlines) == origTrimmed,
+           latest.original.trimmingCharacters(in: .whitespacesAndNewlines) == repTrimmed {
+            settings.mutate { $0.ignoreList.add(latest.original, learned: true) }
+            let revertedSummary = FixSummary(
+                id: summary.id,
+                timestamp: summary.timestamp,
+                original: summary.original,
+                replacement: summary.replacement,
+                sourceLayout: summary.sourceLayout,
+                targetLayout: summary.targetLayout,
+                origin: .auto,
+                reverted: true,
+                appName: appName,
+                explanation: summary.explanation
+            )
+            history.record(.reverted(revertedSummary), frontmostAppName: appName)
+            return revertedSummary
+        }
+
+        history.recordSelection(summary)
+        return summary
     }
 
     private func refreshPassiveStatus() {

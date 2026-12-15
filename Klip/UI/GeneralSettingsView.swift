@@ -75,7 +75,7 @@ struct GeneralSettingsView: View {
                     set: { enabled in model.settings.mutate { $0.switchInputSourceAfterFix = enabled } }
                 ))
 
-                Toggle("Pressing Backspace after Space auto-fix reverts & learns word", isOn: Binding(
+                Toggle("Pressing Backspace right after an auto-fix reverts & learns word", isOn: Binding(
                     get: { model.settings.value.revertOnBackspace },
                     set: { enabled in model.settings.mutate { $0.revertOnBackspace = enabled } }
                 ))

@@ -213,4 +213,35 @@ struct SystemLexiconTests {
             }
         }
     }
+
+    @Test func realLexiconLearnWordOnInstantRevertPreventsSubsequentAutoFix() {
+        var session = TypingSession(detector: realDetector, settings: .default)
+        let thCtx = InputContext(automation: .auto, secureInput: false, activeLayout: .thaiKedmanee)
+        let enCtx = InputContext(automation: .auto, secureInput: false, activeLayout: .latinQWERTY)
+
+        let keys = TypedKey.typing("แนพพำแะ", on: .thaiKedmanee)
+        for key in keys.dropLast() {
+            let resp = session.handle(.key(key), in: thCtx)
+            #expect(resp.disposition == .pass)
+        }
+
+        let triggerResp = session.handle(.key(keys.last!), in: thCtx)
+        #expect(triggerResp.disposition == .swallow)
+        #expect(triggerResp.output == [.deleteBackward(6), .insertText("correct")])
+        #expect(triggerResp.sideEffects.contains(.selectInputSource(.latinQWERTY)))
+
+        let revertResp = session.handle(.backspace, in: enCtx)
+        #expect(revertResp.disposition == .swallow)
+        #expect(revertResp.output == [.deleteBackward(7), .insertText("แนพพำแะ")])
+        #expect(revertResp.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
+        #expect(revertResp.sideEffects.contains(.learnIgnore("แนพพำแะ")))
+        #expect(session.settings.ignoreList.contains("แนพพำแะ"))
+
+        for key in TypedKey.typing("แนพพำแะ", on: .thaiKedmanee) {
+            let retypeResp = session.handle(.key(key), in: thCtx)
+            #expect(retypeResp.disposition == .pass)
+        }
+        let delimResp = session.handle(.delimiter(.space), in: thCtx)
+        #expect(delimResp.disposition == .pass)
+    }
 }

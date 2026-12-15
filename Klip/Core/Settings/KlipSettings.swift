@@ -114,7 +114,7 @@ nonisolated struct IgnoreList: Sendable, Codable, Hashable {
         if ScriptProfile(trimmed).thai > 0 {
             return trimmed.precomposedStringWithCanonicalMapping
         }
-        return LatinOrthography.core(of: trimmed).lowercased()
+        return trimmed.lowercased()
     }
 }
 

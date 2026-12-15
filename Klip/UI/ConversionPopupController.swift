@@ -161,6 +161,9 @@ private struct ConversionPopupView: View {
 
     private var subtitleText: String {
         if summary.reverted {
+            if summary.origin == .auto {
+                return "คืนค่าเดิม · จำคำนี้ไว้แล้ว (\(hotkeyDisplay) สลับอีกครั้ง)"
+            }
             return "คืนค่าเดิม · \(hotkeyDisplay) สลับอีกครั้ง"
         }
         if summary.origin == .auto {
