@@ -281,4 +281,21 @@ struct SystemLexiconTests {
         #expect(det.evaluateText("supabase", pair: .kedmanee, customDictionary: custom).decision == .keep(.alreadyValidInSource))
         #expect(det.evaluateText("งื้อ", pair: .kedmanee, customDictionary: custom).decision == .keep(.alreadyValidInSource))
     }
+
+    @MainActor
+    @Test func inputSourceControllerRefreshAndObservedSync() {
+        let controller = InputSourceController()
+        let initial = controller.currentLayout
+        controller.refresh()
+        #expect(controller.currentLayout == initial)
+
+        controller.syncObserved(.thaiKedmanee)
+        #expect(controller.currentLayout == .thaiKedmanee)
+
+        controller.syncObserved(.latinQWERTY)
+        #expect(controller.currentLayout == .latinQWERTY)
+
+        controller.refresh()
+        #expect(controller.currentLayout == initial)
+    }
 }

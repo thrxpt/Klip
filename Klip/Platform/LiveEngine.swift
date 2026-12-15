@@ -32,6 +32,7 @@ nonisolated final class LiveEngine: @unchecked Sendable {
     }
 
     let sideEffects: AsyncStream<SessionSideEffect>
+    var onObservedLayout: (@Sendable (LayoutID) -> Void)?
     private let continuation: AsyncStream<SessionSideEffect>.Continuation
 
     private var thread: Thread?
@@ -265,6 +266,11 @@ nonisolated final class LiveEngine: @unchecked Sendable {
 
         if didRequestSwitch {
             beginHoldForLayoutSwitch()
+        } else if let produced = decoded.produced,
+                  let observed = inferredLayout(from: produced),
+                  observed != pushedLayout {
+            pushedLayout = observed
+            onObservedLayout?(observed)
         }
 
         return response.disposition == .pass ? Unmanaged.passUnretained(event) : nil
@@ -315,22 +321,20 @@ nonisolated final class LiveEngine: @unchecked Sendable {
         return (.key(TypedKey(stroke: stroke, produced: scalar)), scalar, false)
     }
 
+    private func inferredLayout(from scalar: Unicode.Scalar) -> LayoutID? {
+        if ScriptProfile.isThai(scalar) {
+            return session.settings.layoutPair.thai
+        }
+        if ScriptProfile.isLatinLetter(scalar) {
+            return session.settings.layoutPair.latin
+        }
+        return nil
+    }
+
     private func makeContext(produced: Unicode.Scalar?) -> InputContext {
         let secure = IsSecureEventInputEnabled()
         let automation = session.settings.automation(for: frontmost?.bundleID)
-
-        let inferredLayout: LayoutID?
-        if let scalar = produced {
-            if ScriptProfile.isThai(scalar) {
-                inferredLayout = session.settings.layoutPair.thai
-            } else if ScriptProfile.isLatinLetter(scalar) {
-                inferredLayout = session.settings.layoutPair.latin
-            } else {
-                inferredLayout = pushedLayout
-            }
-        } else {
-            inferredLayout = pushedLayout
-        }
+        let inferredLayout = produced.flatMap { inferredLayout(from: $0) } ?? pushedLayout
 
         return InputContext(
             automation: automation,

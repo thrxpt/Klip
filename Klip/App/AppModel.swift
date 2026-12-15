@@ -52,6 +52,7 @@ final class AppModel {
     private let popup = ConversionPopupController()
     private var engine: LiveEngine?
     private var effectsTask: Task<Void, Never>?
+    private var delayedLayoutRefreshTask: Task<Void, Never>?
 
     var isRunningUnderTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -91,8 +92,10 @@ final class AppModel {
         }
 
         frontmostApps.observeChanges { [weak self] app in
-            self?.engine?.update(frontmost: app)
-            self?.refreshPassiveStatus()
+            guard let self else { return }
+            self.engine?.update(frontmost: app)
+            self.refreshInputSourceFromSystem()
+            self.scheduleDelayedInputSourceRefresh(milliseconds: 60)
         }
 
         inputSources.observeChanges { [weak self] layout in
@@ -144,6 +147,13 @@ final class AppModel {
             frontmost: frontmostApps.current,
             activeLayout: inputSources.currentLayout
         )
+        live.onObservedLayout = { [weak self] layout in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.inputSources.syncObserved(layout)
+                self.refreshPassiveStatus()
+            }
+        }
 
         do {
             try live.start()
@@ -156,16 +166,39 @@ final class AppModel {
         }
     }
 
+    func refreshOnMenuBarOpen() {
+        frontmostApps.refresh()
+        permissions.refresh()
+        refreshInputSourceFromSystem()
+    }
+
     func restartEngine() {
         stopEngine()
         bootEngineOrPollPermissions()
     }
 
     func stopEngine() {
+        delayedLayoutRefreshTask?.cancel()
+        delayedLayoutRefreshTask = nil
         effectsTask?.cancel()
         effectsTask = nil
         engine?.stop()
         engine = nil
+    }
+
+    private func refreshInputSourceFromSystem() {
+        inputSources.refresh()
+        engine?.update(activeLayout: inputSources.currentLayout)
+        refreshPassiveStatus()
+    }
+
+    private func scheduleDelayedInputSourceRefresh(milliseconds: Int) {
+        delayedLayoutRefreshTask?.cancel()
+        delayedLayoutRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(milliseconds))
+            guard !Task.isCancelled, let self else { return }
+            self.refreshInputSourceFromSystem()
+        }
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

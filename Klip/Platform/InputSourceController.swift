@@ -7,7 +7,8 @@ import Observation
 final class InputSourceController {
     private(set) var currentLayout: LayoutID?
     private(set) var availableLayouts: Set<LayoutID> = []
-    private var notificationObserver: NSObjectProtocol?
+    private var relay: NotificationRelay?
+    private var verifySelectTask: Task<Void, Never>?
 
     init() {
         refresh()
@@ -21,32 +22,30 @@ final class InputSourceController {
     @discardableResult
     func select(_ layout: LayoutID) -> Bool {
         for sourceID in layout.tisSourceIDs {
-            if let source = findInputSource(id: sourceID) {
-                let status = TISSelectInputSource(source)
-                if status == noErr {
-                    currentLayout = layout
-                    return true
-                }
+            if let source = findInputSource(id: sourceID),
+               selectSource(source, as: layout) {
+                return true
+            }
+        }
+        if layout == .latinQWERTY {
+            let fallback = TISCopyCurrentASCIICapableKeyboardInputSource().takeRetainedValue()
+            if selectSource(fallback, as: layout) {
+                return true
             }
         }
         return false
     }
 
-    func observeChanges(_ handler: @escaping @MainActor (LayoutID?) -> Void) {
-        if let existing = notificationObserver {
-            DistributedNotificationCenter.default().removeObserver(existing)
-        }
-        let name = NSNotification.Name(rawValue: kTISNotifySelectedKeyboardInputSourceChanged as String)
-        notificationObserver = DistributedNotificationCenter.default().addObserver(
-            forName: name,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.refresh()
-                handler(self.currentLayout)
-            }
+    func syncObserved(_ layout: LayoutID) {
+        guard currentLayout != layout else { return }
+        currentLayout = layout
+    }
+
+    func observeChanges(_ handler: @escaping @MainActor @Sendable (LayoutID?) -> Void) {
+        relay = NotificationRelay { [weak self] in
+            guard let self else { return }
+            self.refresh()
+            handler(self.currentLayout)
         }
     }
 
@@ -54,10 +53,25 @@ final class InputSourceController {
         availableLayouts.contains(layout)
     }
 
+    private func selectSource(_ source: TISInputSource, as layout: LayoutID) -> Bool {
+        guard TISSelectInputSource(source) == noErr else { return false }
+        currentLayout = layout
+        verifySelectTask?.cancel()
+        verifySelectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, let self else { return }
+            self.refresh()
+        }
+        return true
+    }
+
     private func readCurrentLayout() -> LayoutID? {
-        let current = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
-        guard let sourceID = inputSourceID(of: current) else { return nil }
-        return LayoutID.allCases.first { $0.tisSourceIDs.contains(sourceID) }
+        let layoutSource = TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue()
+        if let matched = matchLayout(from: layoutSource) {
+            return matched
+        }
+        let currentSource = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+        return matchLayout(from: currentSource)
     }
 
     private func discoverEnabledLayouts() -> Set<LayoutID> {
@@ -67,14 +81,27 @@ final class InputSourceController {
         var found: Set<LayoutID> = []
         for source in list {
             guard isSelectCapableKeyboard(source),
-                  let sourceID = inputSourceID(of: source) else {
+                  let layout = matchLayout(from: source) else {
                 continue
             }
-            if let layout = LayoutID.allCases.first(where: { $0.tisSourceIDs.contains(sourceID) }) {
-                found.insert(layout)
-            }
+            found.insert(layout)
         }
         return found
+    }
+
+    private func matchLayout(from source: TISInputSource) -> LayoutID? {
+        if let sourceID = inputSourceID(of: source),
+           let exact = LayoutID.allCases.first(where: { $0.tisSourceIDs.contains(sourceID) }) {
+            return exact
+        }
+        // Treat English-first ASCII-capable layouts (e.g. British, Australian, U.S. International)
+        // as latinQWERTY while keeping Thai (whose secondary languages include "en") distinct.
+        guard isASCIICapable(source),
+              let primaryLanguage = inputSourceLanguages(of: source).first,
+              primaryLanguage == "en" || primaryLanguage.hasPrefix("en_") || primaryLanguage.hasPrefix("en-") else {
+            return nil
+        }
+        return .latinQWERTY
     }
 
     private func findInputSource(id: String) -> TISInputSource? {
@@ -90,11 +117,55 @@ final class InputSourceController {
         return Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
     }
 
+    private func isASCIICapable(_ source: TISInputSource) -> Bool {
+        guard let ptr = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsASCIICapable) else { return false }
+        return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(ptr).takeUnretainedValue())
+    }
+
+    private func inputSourceLanguages(of source: TISInputSource) -> [String] {
+        guard let ptr = TISGetInputSourceProperty(source, kTISPropertyInputSourceLanguages) else { return [] }
+        return Unmanaged<CFArray>.fromOpaque(ptr).takeUnretainedValue() as? [String] ?? []
+    }
+
     private func isSelectCapableKeyboard(_ source: TISInputSource) -> Bool {
         guard let catPtr = TISGetInputSourceProperty(source, kTISPropertyInputSourceCategory) else { return false }
         let category = Unmanaged<CFString>.fromOpaque(catPtr).takeUnretainedValue() as String
         guard category == (kTISCategoryKeyboardInputSource as String) else { return false }
         guard let selPtr = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsSelectCapable) else { return false }
         return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(selPtr).takeUnretainedValue())
+    }
+}
+
+nonisolated private final class NotificationRelay: NSObject, @unchecked Sendable {
+    private let handler: @MainActor @Sendable () -> Void
+
+    init(handler: @escaping @MainActor @Sendable () -> Void) {
+        self.handler = handler
+        super.init()
+        let center = DistributedNotificationCenter.default()
+        let names: [CFString] = [
+            kTISNotifySelectedKeyboardInputSourceChanged,
+            kTISNotifyEnabledKeyboardInputSourcesChanged,
+        ]
+        for cfName in names {
+            center.addObserver(
+                self,
+                selector: #selector(handleNotification(_:)),
+                name: Notification.Name(rawValue: cfName as String),
+                object: nil,
+                suspensionBehavior: .deliverImmediately
+            )
+        }
+    }
+
+    deinit {
+        DistributedNotificationCenter.default().removeObserver(self)
+    }
+
+    @objc private func handleNotification(_ notification: Notification) {
+        let callback = handler
+        Task { @MainActor in
+            callback()
+        }
     }
 }

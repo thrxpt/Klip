@@ -34,6 +34,9 @@ struct MenuBarContentView: View {
         }
         .padding(14)
         .frame(width: 300)
+        .onAppear {
+            model.refreshOnMenuBarOpen()
+        }
     }
 
     private var statusHeader: some View {
@@ -51,7 +54,7 @@ struct MenuBarContentView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(.quaternary, in: Capsule())
-                            .help(layout.displayName)
+                            .help("Current keyboard: \(layout.displayName)")
                     }
                 }
 
