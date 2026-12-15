@@ -242,4 +242,18 @@ struct DetectorTests {
         let ignoredVerdict = det.evaluateText("าสรย", pair: .kedmanee, ignore: ignore, customDictionary: custom)
         #expect(ignoredVerdict.decision == .keep(.ignored))
     }
+
+    @Test func supplementalWordTablesMatchLookupInvariants() {
+        for word in SupplementalWords.commonShortWords {
+            #expect(word.unicodeScalars.count == 2, "commonShortWords is only queried at scalarCount == 2: \(word)")
+        }
+        for word in SupplementalWords.colloquialThai {
+            #expect(word == word.precomposedStringWithCanonicalMapping, "colloquialThai entry must be NFC-precomposed: \(word)")
+            #expect(word.unicodeScalars.count >= 2, "colloquialThai entry must have at least 2 scalars: \(word)")
+        }
+        for word in SupplementalWords.commonEnglish {
+            #expect(word == word.lowercased(), "commonEnglish entry must be lowercase: \(word)")
+            #expect(word.unicodeScalars.count >= 2, "commonEnglish entry must have at least 2 scalars: \(word)")
+        }
+    }
 }

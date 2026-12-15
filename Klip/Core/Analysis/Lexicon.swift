@@ -27,23 +27,6 @@ nonisolated struct SetLexicon: Lexicon {
     }
 }
 
-nonisolated struct CompositeLexicon: Lexicon {
-    let parts: [any Lexicon]
-
-    init(_ parts: [any Lexicon]) {
-        self.parts = parts
-    }
-
-    func contains(_ word: String, script: Script) -> Bool {
-        for part in parts {
-            if part.contains(word, script: script) {
-                return true
-            }
-        }
-        return false
-    }
-}
-
 nonisolated struct WhitespaceSegmenter: WordSegmenter {
     func segments(of text: String, script: Script) -> [String] {
         text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
@@ -52,37 +35,25 @@ nonisolated struct WhitespaceSegmenter: WordSegmenter {
 
 nonisolated enum SupplementalWords {
     static let colloquialThai: Set<String> = [
-        "มั้ย", "เนอะ", "จ้า", "ป่าว", "ป่ะ", "อ่ะ", "น้า", "คับ", "ครัช",
-        "หวัดดี", "โอเค", "แป๊บ", "เดี๋ยว", "กทม", "อืม", "เอ่อ", "ขอบใจ",
-        "งง", "ง่วง", "หิว", "เบื่อ", "เนาะ", "เหอะ", "เว้ย", "ว่ะ", "ปะ",
-        "มั้ง", "หรอ", "เหรอ", "ป้ะ", "งั้น", "งี้", "นะ", "น่ะ", "สิ", "ซิ",
-        "ล่ะ", "ละ", "จัง", "โคตร", "สุดยอด", "ครับ", "ค่ะ", "คะ", "จ้ะ",
-        "ไม่เป็นไร", "กินข้าว", "เจอกัน", "ตื่นนอน", "ขอบคุณ", "สวัสดี", "เข้าใจ", "เหมือนกัน",
+        "มั้ย", "ป่ะ", "อ่ะ", "ครัช", "กทม", "อืม", "เนาะ", "ว่ะ",
+        "มั้ง", "ป้ะ", "งั้น", "งี้", "น่ะ",
+        "ไม่เป็นไร", "กินข้าว", "เจอกัน", "ตื่นนอน",
     ]
 
     static let commonEnglish: Set<String> = [
-        "ok", "id", "tv", "pc", "ai", "ui", "ux", "pr", "ci", "cd", "os", "ip",
-        "db", "vm", "am", "pm", "hr", "qa", "api", "url", "app", "apps", "git",
-        "mac", "ios", "macos", "swift", "swiftui", "xcode", "react", "docker",
-        "linux", "json", "yaml", "http", "https", "html", "wifi", "sim", "sms",
-        "otp", "pin", "vat", "atm", "gps", "led", "usb", "cpu", "gpu", "ram",
-        "ssd", "hdd", "faq", "diy", "asap", "fyi", "tldr", "lol", "lmao", "omg",
-        "wtf", "brb", "idk", "imo", "imho", "tbh", "btw", "nvm", "thx", "ty",
-        "np", "gg", "wp", "afk", "dm", "bio", "pic", "vid", "doc", "msg", "pls",
-        "plz", "bro", "sis", "hey", "hi", "yo", "ya", "yep", "yup", "nope",
-        "nah", "yeah", "yay", "aww", "hmm", "umm", "err", "ugh", "oops", "wow",
-        "whoa", "haha", "hehe", "hello", "world", "correct", "fixes", "users",
-        "corrected", "running",
+        "vm", "json", "yaml", "https", "otp", "umm",
+        "ok", "tv", "ui", "ux", "ip", "qa", "api", "url", "http", "html",
+        "sms", "usb", "cpu", "gpu", "ssd", "hdd", "faq", "diy", "asap", "fyi",
+        "lol", "lmao", "omg", "wtf", "brb", "idk", "imo", "imho", "tbh", "btw",
+        "nvm", "gg", "afk", "msg",
+        "pm", "wifi", "np", "wp", "pls", "haha", "hehe",
     ]
 
     static let commonShortWords: Set<String> = [
         "ไป", "มา", "ดี", "มี", "ทำ", "ดู", "ขอ", "หา", "จะ", "ก็",
-        "ใน", "ที", "ที่", "นี้", "ได้", "ไม่", "คน", "วัน", "กิน", "รัก",
-        "นะ", "คะ", "กด", "รอ", "พอ", "โต", "ใจ",
+        "ใน", "ที", "คน", "นะ", "คะ", "กด", "รอ", "พอ", "โต", "ใจ",
         "is", "it", "in", "to", "of", "on", "at", "by", "as", "we",
         "he", "be", "do", "go", "no", "up", "us", "my", "an", "or",
         "hi", "ok", "so", "me", "if",
     ]
-
-    static let builtInLexicon = SetLexicon(thai: colloquialThai, latin: commonEnglish)
 }
