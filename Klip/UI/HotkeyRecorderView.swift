@@ -19,9 +19,9 @@ struct HotkeyRecorderView: View {
             .font(.body.monospaced())
 
             Menu("Presets") {
-                Button("⌥⌘K (Default)") { hotkey = .defaultConvert }
+                Button("⇧⌫ (Default)") { hotkey = .shiftBackspace }
+                Button("⌥⌘K") { hotkey = .optionCommandK }
                 Button("⌃⇧Space") { hotkey = .ctrlShiftSpace }
-                Button("⇧⌫") { hotkey = .shiftBackspace }
             }
             .controlSize(.small)
         }

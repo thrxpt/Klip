@@ -110,6 +110,12 @@ struct MenuBarContentView: View {
                 set: { enabled in model.settings.mutate { $0.autoFixEnabled = enabled } }
             ))
 
+            Toggle("Instant mid-word fix", isOn: Binding(
+                get: { model.settings.value.instantAutoFix },
+                set: { enabled in model.settings.mutate { $0.instantAutoFix = enabled } }
+            ))
+            .disabled(!model.settings.value.autoFixEnabled)
+
             Toggle("Auto-switch keyboard layout", isOn: Binding(
                 get: { model.settings.value.switchInputSourceAfterFix },
                 set: { enabled in model.settings.mutate { $0.switchInputSourceAfterFix = enabled } }

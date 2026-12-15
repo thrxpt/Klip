@@ -50,10 +50,16 @@ struct GeneralSettingsView: View {
             }
 
             Section("Auto-Correction Behavior") {
-                Toggle("Automatically fix words after Space, Return, or Tab", isOn: Binding(
+                Toggle("Automatically fix wrong-layout words", isOn: Binding(
                     get: { model.settings.value.autoFixEnabled },
                     set: { enabled in model.settings.mutate { $0.autoFixEnabled = enabled } }
                 ))
+
+                Toggle("Fix immediately while typing (before Space)", isOn: Binding(
+                    get: { model.settings.value.instantAutoFix },
+                    set: { enabled in model.settings.mutate { $0.instantAutoFix = enabled } }
+                ))
+                .disabled(!model.settings.value.autoFixEnabled)
 
                 Picker("Confidence sensitivity", selection: Binding(
                     get: { model.settings.value.autoFixThreshold },
@@ -69,7 +75,7 @@ struct GeneralSettingsView: View {
                     set: { enabled in model.settings.mutate { $0.switchInputSourceAfterFix = enabled } }
                 ))
 
-                Toggle("Pressing Backspace right after an auto-fix reverts & learns word", isOn: Binding(
+                Toggle("Pressing Backspace after Space auto-fix reverts & learns word", isOn: Binding(
                     get: { model.settings.value.revertOnBackspace },
                     set: { enabled in model.settings.mutate { $0.revertOnBackspace = enabled } }
                 ))
@@ -92,7 +98,7 @@ struct GeneralSettingsView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Convert last word or selection")
-                        Text("Press again immediately to revert to original text.")
+                        Text("Default ⇧⌫ (Shift + Backspace). Press immediately after a fix to revert & ignore.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

@@ -77,12 +77,7 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
             return cached
         }
 
-        var found = dcsExactThai(word)
-        if !found && word.unicodeScalars.count >= 4 {
-            found = matchesTwoPartThaiCompound(word)
-        }
-
-        let resolved = found
+        let resolved = dcsExactThai(word)
         cache.withLock { $0.set(resolved, for: key) }
         return resolved
     }
@@ -175,34 +170,6 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
             candidates.append(String(lower.dropLast(2)))
         }
         return candidates
-    }
-
-    private func matchesTwoPartThaiCompound(_ word: String) -> Bool {
-        let scalars = Array(word.unicodeScalars)
-        guard scalars.count >= 4 else { return false }
-
-        for splitIdx in 2...(scalars.count - 2) {
-            let nextScalar = scalars[splitIdx]
-            // Thai syllables begin on consonants or leading vowels, never mid-syllable combining marks or tone marks.
-            guard ThaiOrthography.isConsonant(nextScalar) || ThaiOrthography.isLeadingVowel(nextScalar) else {
-                continue
-            }
-            let left = String(String.UnicodeScalarView(scalars[..<splitIdx]))
-            let right = String(String.UnicodeScalarView(scalars[splitIdx...]))
-
-            guard ThaiOrthography.check(left).isValid,
-                  ThaiOrthography.check(right).isValid else {
-                continue
-            }
-
-            let leftOK = SupplementalWords.colloquialThai.contains(left) || dcsExactThai(left)
-            guard leftOK else { continue }
-            let rightOK = SupplementalWords.colloquialThai.contains(right) || dcsExactThai(right)
-            if rightOK {
-                return true
-            }
-        }
-        return false
     }
 
     private func dcsExactThai(_ word: String) -> Bool {

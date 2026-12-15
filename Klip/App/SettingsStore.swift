@@ -4,7 +4,7 @@ import Observation
 @MainActor
 @Observable
 final class SettingsStore {
-    private static let storageKey = "klip.settings.v1"
+    private static let storageKey = "klip.settings.v2"
 
     private let defaults: UserDefaults
     private(set) var value: KlipSettings

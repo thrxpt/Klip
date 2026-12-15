@@ -213,6 +213,62 @@ nonisolated struct LayoutDetector: Sendable {
         )
     }
 
+    /// Evaluates an in-progress word before a delimiter arrives.
+    /// Triggers only when the typed prefix cannot finish as a valid source word (len >= 3)
+    /// or reaches >= 5 keys forming a complete dictionary word on the opposite layout.
+    func evaluateMidWord(
+        _ word: TypedWord,
+        pair: LayoutPair,
+        ignore: IgnoreList = .init()
+    ) -> Verdict {
+        let converter = TextConverter(pair: pair)
+        let typedText = converter.render(word.strokes, on: word.layout)
+        let targetLayout = pair.other(than: word.layout)
+        let candidateText = converter.render(word.strokes, on: targetLayout)
+
+        let asTyped = analyze(typedText, layout: word.layout)
+        let candidate = analyze(candidateText, layout: targetLayout)
+
+        let decision: Decision
+        if word.strokes.count < 3 {
+            decision = .keep(.tooShort)
+        } else if ignore.contains(typedText) || ignore.contains(candidateText) {
+            decision = .keep(.ignored)
+        } else if let protected = asTyped.protectedReason {
+            decision = .keep(.protectedToken(protected))
+        } else if typedText == candidateText {
+            decision = .keep(.unchanged)
+        } else if asTyped.isKnownWordOrCompound {
+            decision = .keep(.alreadyValidInSource)
+        } else if case .violation = candidate.structure {
+            decision = .keep(.candidateInvalid)
+        } else {
+            let prefixStructure: StructureVerdict = switch word.layout.script {
+            case .latin:
+                LatinOrthography.checkPrefix(typedText, lexicon: lexicon)
+            case .thai:
+                ThaiOrthography.checkPrefix(typedText)
+            }
+
+            switch (prefixStructure, candidate.lexical) {
+            case (.violation, .word), (.violation, .compound):
+                decision = .fix(confidence: .high)
+            case (.valid, .word) where word.strokes.count >= 5:
+                // Non-violating 5+ key prefixes require a single whole word so arbitrary splits like "diffe" -> "กรด+ดำ" never fire.
+                decision = .fix(confidence: .medium)
+            default:
+                decision = .keep(.candidateUnknown)
+            }
+        }
+
+        return Verdict(
+            decision: decision,
+            asTyped: asTyped,
+            candidate: candidate,
+            explanation: buildExplanation(asTyped: asTyped, candidate: candidate, decision: decision)
+        )
+    }
+
     func evaluateText(
         _ text: String,
         pair: LayoutPair,

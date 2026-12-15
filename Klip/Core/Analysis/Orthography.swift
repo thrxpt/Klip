@@ -104,8 +104,21 @@ nonisolated enum ThaiOrthography {
     }
 
     static func check(_ text: String) -> StructureVerdict {
-        let stripped = stripBalancedOuterPunctuation(text)
-        let scalars = Array(stripped.unicodeScalars)
+        validate(text, allowIncompletePrefix: false)
+    }
+
+    /// Validates partial typed input without rejecting an incomplete trailing leading vowel (e.g. `กาแ` while typing `กาแฟ`)
+    /// or a single opening quote/bracket at index 0.
+    static func checkPrefix(_ text: String) -> StructureVerdict {
+        validate(text, allowIncompletePrefix: true)
+    }
+
+    private static func validate(_ text: String, allowIncompletePrefix: Bool) -> StructureVerdict {
+        var working = stripBalancedOuterPunctuation(text)
+        if allowIncompletePrefix, let first = working.unicodeScalars.first, first == "\"" || first == "(" || first == "[" {
+            working = String(working.unicodeScalars.dropFirst())
+        }
+        let scalars = Array(working.unicodeScalars)
         guard !scalars.isEmpty else { return .valid }
 
         let allThaiDigits = scalars.allSatisfy(isThaiDigit)
@@ -150,6 +163,11 @@ nonisolated enum ThaiOrthography {
 
             if isLeadingVowel(scalar) {
                 if index == scalars.count - 1 {
+                    if allowIncompletePrefix {
+                        prevRole = .leadingVowel
+                        prevScalar = scalar
+                        continue
+                    }
                     return .violation(.leadingVowelNotFollowedByConsonant(scalar))
                 }
                 let next = scalars[index + 1]
@@ -385,6 +403,100 @@ nonisolated enum LatinOrthography {
                 if hasLetters {
                     return .violation(.digitBetweenLetters)
                 }
+                continue
+            }
+            return .violation(.symbolBetweenLetters(scalar))
+        }
+
+        return .valid
+    }
+
+    /// Validates partial typed Latin tokens mid-word, rejecting only irreversible wrong-layout patterns
+    /// such as mid-word `;`, `[`, `]`, unmatched `[` (e.g. `[vd`, `8iy[`), or `g-hk.0` while protecting URLs,
+    /// contractions (`don'`), hyphens (`e-`), slashes (`yes/no`), alphanumeric tokens (`mp3`), and `word,word`.
+    static func checkPrefix(_ text: String, lexicon: (any Lexicon)? = nil) -> StructureVerdict {
+        if isProtected(text) != nil {
+            return .valid
+        }
+        let lowered = text.lowercased()
+        if lowered.hasPrefix("http:") || lowered.hasPrefix("https:") || lowered.hasPrefix("www.") {
+            return .valid
+        }
+        if text.contains("@") || text.hasPrefix("/") || text.hasPrefix("./") || text.hasPrefix("../") || text.hasPrefix("~/") {
+            return .valid
+        }
+
+        let scalars = Array(text.unicodeScalars)
+        guard !scalars.isEmpty else { return .valid }
+
+        // Pure ASCII alphanumerics without symbols (e.g. v2, mp3, k8s, iOS18) are treated as legal prefixes.
+        let isPureAlphanumeric = scalars.allSatisfy {
+            ScriptProfile.isLatinLetter($0) || (0x30...0x39).contains($0.value)
+        }
+        if isPureAlphanumeric {
+            return .valid
+        }
+
+        // Unmatched opening `[` or `{` with letters (e.g. `[vd` for `บอก`) never starts a normal English word.
+        if (scalars.first == "[" || scalars.first == "{") &&
+            scalars.contains(where: ScriptProfile.isLatinLetter) &&
+            !scalars.contains("]") && !scalars.contains("}") {
+            return .violation(.symbolBetweenLetters(scalars.first!))
+        }
+
+        // Trailing `[` or `\` with letters (e.g. `8iy[` for `ครับ`) cannot close an English word or bracket.
+        if let last = scalars.last, (last == "[" || last == "{" || last == "\\"),
+           scalars.contains(where: ScriptProfile.isLatinLetter) {
+            return .violation(.symbolBetweenLetters(last))
+        }
+
+        let trimmed = core(of: text)
+        let trimmedScalars = Array(trimmed.unicodeScalars)
+        guard !trimmedScalars.isEmpty else { return .valid }
+
+        if isValidContractionOrAbbreviation(trimmed) {
+            return .valid
+        }
+
+        // Incomplete contraction (`don'`) or hyphenated prefix (`e-`).
+        if (trimmedScalars.last == "'" || trimmedScalars.last == "-"),
+           trimmedScalars.dropLast().allSatisfy(ScriptProfile.isLatinLetter),
+           trimmedScalars.count >= 2 {
+            return .valid
+        }
+
+        if trimmed.contains("/") {
+            let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+            if parts.count >= 2 && parts.allSatisfy({ $0.unicodeScalars.allSatisfy(ScriptProfile.isLatinLetter) }) {
+                return .valid
+            }
+        }
+
+        // Comma between letters stays valid when the left word is real English (e.g. `ok,go`).
+        if let commaIdx = trimmed.firstIndex(of: ",") {
+            let left = String(trimmed[..<commaIdx])
+            let right = String(trimmed[trimmed.index(after: commaIdx)...])
+            if !left.isEmpty && left.unicodeScalars.allSatisfy(ScriptProfile.isLatinLetter) &&
+                right.unicodeScalars.allSatisfy(ScriptProfile.isLatinLetter) {
+                if lexicon?.contains(left, script: .latin) == true {
+                    return .valid
+                }
+                return .violation(.symbolBetweenLetters(","))
+            }
+        }
+
+        let hasLetters = trimmedScalars.contains(where: ScriptProfile.isLatinLetter)
+        for (idx, scalar) in trimmedScalars.enumerated() {
+            if ScriptProfile.isLatinLetter(scalar) {
+                continue
+            }
+            if (0x30...0x39).contains(scalar.value) {
+                if hasLetters {
+                    return .violation(.digitBetweenLetters)
+                }
+                continue
+            }
+            if scalar == "'", idx == trimmedScalars.count - 1 {
                 continue
             }
             return .violation(.symbolBetweenLetters(scalar))

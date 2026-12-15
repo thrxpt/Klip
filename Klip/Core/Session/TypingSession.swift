@@ -219,21 +219,71 @@ nonisolated struct TypingSession: Sendable {
             return .pass
         }
 
+        let word: TypedWord
+        let suppressed: Bool
+
         switch state {
-        case .composing(var word, let suppressed):
-            if word.layout != activeLayout || word.strokes.count >= Self.maxWordScalars {
+        case .composing(var existing, let wasSuppressed):
+            if existing.layout != activeLayout || existing.strokes.count >= Self.maxWordScalars {
                 state = .idle
                 return .pass
             }
-            word.strokes.append(typedKey.stroke)
-            state = .composing(word, autoFixSuppressed: suppressed)
-            return .pass
+            existing.strokes.append(typedKey.stroke)
+            word = existing
+            suppressed = wasSuppressed
 
         case .idle, .committed, .fixed, .suspended:
-            let word = TypedWord(strokes: [typedKey.stroke], layout: activeLayout, integrity: .exact)
-            state = .composing(word, autoFixSuppressed: false)
-            return .pass
+            word = TypedWord(strokes: [typedKey.stroke], layout: activeLayout, integrity: .exact)
+            suppressed = false
         }
+
+        if context.automation == .auto,
+           settings.instantAutoFix,
+           !suppressed,
+           word.integrity == .exact,
+           word.strokes.count >= 3 {
+            let verdict = detector.evaluateMidWord(word, pair: settings.layoutPair, ignore: settings.ignoreList)
+            if case .fix(let confidence) = verdict.decision,
+               confidence >= settings.autoFixThreshold {
+                let originalText = verdict.asTyped.text
+                let replacementText = verdict.candidate.text
+                let targetLayout = verdict.candidate.layout
+                // Triggering key is swallowed below, so only the preceding strokes are on screen.
+                let deleteCount = word.strokes.count - 1
+
+                let output: [OutputStep] = [
+                    .deleteBackward(deleteCount),
+                    .insertText(replacementText),
+                ]
+
+                var sideEffects: [SessionSideEffect] = []
+                if settings.switchInputSourceAfterFix {
+                    sideEffects.append(.selectInputSource(targetLayout))
+                }
+                let summary = FixSummary(
+                    original: originalText,
+                    replacement: replacementText,
+                    sourceLayout: word.layout,
+                    targetLayout: targetLayout,
+                    origin: .auto,
+                    explanation: verdict.explanation
+                )
+                sideEffects.append(.report(.autoFixed(summary)))
+
+                let record = FixRecord(
+                    original: word,
+                    replacementText: replacementText,
+                    replacementLayout: targetLayout,
+                    delimiter: nil,
+                    origin: .auto
+                )
+                state = .fixed(record)
+                return SessionResponse(disposition: .swallow, output: output, sideEffects: sideEffects)
+            }
+        }
+
+        state = .composing(word, autoFixSuppressed: suppressed)
+        return .pass
     }
 
     private mutating func handleBackspace() -> SessionResponse {
@@ -265,7 +315,8 @@ nonisolated struct TypingSession: Sendable {
             return .pass
 
         case .fixed(let record):
-            guard settings.revertOnBackspace else {
+            // Instant mid-word fixes (delimiter == nil) do not hijack plain Backspace; Shift+Backspace reverts them.
+            guard settings.revertOnBackspace, record.delimiter == .space else {
                 state = .idle
                 return .pass
             }

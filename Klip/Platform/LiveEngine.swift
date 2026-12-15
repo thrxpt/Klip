@@ -228,6 +228,9 @@ nonisolated final class LiveEngine: @unchecked Sendable {
         }
 
         let decoded = decodeKeyDown(event)
+        if decoded.swallowAutorepeat {
+            return nil
+        }
         let context = makeContext(produced: decoded.produced)
         let response = session.handle(decoded.input, in: context)
 
@@ -251,39 +254,40 @@ nonisolated final class LiveEngine: @unchecked Sendable {
         return response.disposition == .pass ? Unmanaged.passUnretained(event) : nil
     }
 
-    private func decodeKeyDown(_ event: CGEvent) -> (input: SessionInput, produced: Unicode.Scalar?) {
+    private func decodeKeyDown(_ event: CGEvent) -> (input: SessionInput, produced: Unicode.Scalar?, swallowAutorepeat: Bool) {
         let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
         let modifiers = extractModifiers(flags)
+        let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
 
         let hotkey = session.settings.convertHotkey
         if keyCode == hotkey.keyCode && modifiers == hotkey.modifiers {
-            return (.hotkey, nil)
+            return (.hotkey, nil, isAutorepeat)
         }
 
         if modifiers.contains(.command) || modifiers.contains(.control) || modifiers.contains(.option) {
-            return (.caretMoved, nil)
+            return (.caretMoved, nil, false)
         }
 
         if keyCode == 0x33 {
-            return (.backspace, nil)
+            return (.backspace, nil, false)
         }
         if keyCode == Delimiter.space.keyCode {
-            return (.delimiter(.space), nil)
+            return (.delimiter(.space), nil, false)
         }
         if keyCode == Delimiter.returnKey.keyCode || keyCode == 0x4C {
-            return (.delimiter(.returnKey), nil)
+            return (.delimiter(.returnKey), nil, false)
         }
         if keyCode == Delimiter.tab.keyCode {
-            return (.delimiter(.tab), nil)
+            return (.delimiter(.tab), nil, false)
         }
 
         if Self.navigationOrSpecialKeyCodes.contains(keyCode) {
-            return (.caretMoved, nil)
+            return (.caretMoved, nil, false)
         }
 
         guard let position = KeyPosition(rawValue: keyCode) else {
-            return (.caretMoved, nil)
+            return (.caretMoved, nil, false)
         }
 
         let scalar = extractProducedScalar(from: event)
@@ -292,7 +296,7 @@ nonisolated final class LiveEngine: @unchecked Sendable {
             shift: flags.contains(.maskShift),
             capsLock: flags.contains(.maskAlphaShift)
         )
-        return (.key(TypedKey(stroke: stroke, produced: scalar)), scalar)
+        return (.key(TypedKey(stroke: stroke, produced: scalar)), scalar, false)
     }
 
     private func makeContext(produced: Unicode.Scalar?) -> InputContext {

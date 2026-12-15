@@ -73,9 +73,10 @@ nonisolated struct Hotkey: Sendable, Codable, Hashable {
         modifiers.symbolString + keyDisplay
     }
 
-    static let defaultConvert = Hotkey(.k, modifiers: [.option, .command])
-    static let ctrlShiftSpace = Hotkey(keyCode: 49, modifiers: [.control, .shift], keyDisplay: "Space")
     static let shiftBackspace = Hotkey(keyCode: 51, modifiers: [.shift], keyDisplay: "⌫")
+    static let optionCommandK = Hotkey(.k, modifiers: [.option, .command])
+    static let ctrlShiftSpace = Hotkey(keyCode: 49, modifiers: [.control, .shift], keyDisplay: "Space")
+    static let defaultConvert = shiftBackspace
 }
 
 nonisolated struct IgnoreList: Sendable, Codable, Hashable {
@@ -124,8 +125,9 @@ nonisolated struct IgnoreList: Sendable, Codable, Hashable {
 }
 
 nonisolated struct KlipSettings: Sendable, Codable, Hashable {
-    var schemaVersion: Int = 1
+    var schemaVersion: Int = 2
     var autoFixEnabled: Bool = true
+    var instantAutoFix: Bool = true
     var autoFixThreshold: Confidence = .medium
     var revertOnBackspace: Bool = true
     var switchInputSourceAfterFix: Bool = true
