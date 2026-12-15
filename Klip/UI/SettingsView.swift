@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct SettingsView: View {
@@ -21,5 +22,110 @@ struct SettingsView: View {
                 }
         }
         .frame(width: 520, height: 460)
+        .background(SettingsWindowLifecycle())
+    }
+}
+
+private struct SettingsWindowLifecycle: NSViewRepresentable {
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateNSView(_ nsView: ObserverView, context: Context) {
+        if let window = nsView.window {
+            context.coordinator.attach(to: window)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: ObserverView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class ObserverView: NSView {
+        weak var coordinator: Coordinator?
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                coordinator?.detach()
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window {
+                coordinator?.attach(to: window)
+            }
+        }
+    }
+
+    final class Coordinator {
+        private weak var attachedWindow: NSWindow?
+        private var observers: [NSObjectProtocol] = []
+        private var pendingHideTask: Task<Void, Never>?
+
+        func attach(to window: NSWindow) {
+            showInDock()
+            if attachedWindow === window && !observers.isEmpty {
+                return
+            }
+            detach()
+            attachedWindow = window
+
+            let center = NotificationCenter.default
+            let becomeKey = center.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.showInDock()
+                }
+            }
+            let willClose = center.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.scheduleHideFromDock()
+                }
+            }
+            observers = [becomeKey, willClose]
+        }
+
+        func detach() {
+            pendingHideTask?.cancel()
+            pendingHideTask = nil
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observers.removeAll()
+            attachedWindow = nil
+        }
+
+        private func showInDock() {
+            pendingHideTask?.cancel()
+            pendingHideTask = nil
+            if NSApp.activationPolicy() != .regular {
+                NSApp.setActivationPolicy(.regular)
+            }
+        }
+
+        private func scheduleHideFromDock() {
+            pendingHideTask?.cancel()
+            pendingHideTask = Task { @MainActor [weak self] in
+                guard !Task.isCancelled, let self, let window = self.attachedWindow else { return }
+                if !window.isVisible && NSApp.activationPolicy() != .accessory {
+                    NSApp.setActivationPolicy(.accessory)
+                }
+            }
+        }
     }
 }

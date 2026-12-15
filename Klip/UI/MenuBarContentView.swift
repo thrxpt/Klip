@@ -257,8 +257,11 @@ struct MenuBarContentView: View {
     }
 
     private func openSettingsWindow() {
-        NSApp.activate(ignoringOtherApps: true)
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         openSettings()
+        NSApp.activate(ignoringOtherApps: true)
         dismiss()
     }
 
