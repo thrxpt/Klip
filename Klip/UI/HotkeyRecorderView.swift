@@ -4,34 +4,55 @@ import SwiftUI
 struct HotkeyRecorderView: View {
     @Binding var hotkey: Hotkey
     @State private var isRecording = false
+    @State private var hintMessage: String?
     @State private var monitor: Any?
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button(isRecording ? "Press shortcut…" : hotkey.displayString) {
-                if isRecording {
-                    stopRecording()
-                } else {
-                    startRecording()
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 8) {
+                Group {
+                    if isRecording {
+                        Button("Press shortcut…") {
+                            stopRecording()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .help("Press Esc to cancel")
+                    } else {
+                        Button(hotkey.displayString) {
+                            startRecording()
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
-            }
-            .buttonStyle(.bordered)
-            .font(.body.monospaced())
+                .font(.body.monospaced())
 
-            Menu("Presets") {
-                Button("⇧⌫ (Default)") { hotkey = .shiftBackspace }
-                Button("⌥⌘K") { hotkey = .optionCommandK }
-                Button("⌃⇧Space") { hotkey = .ctrlShiftSpace }
+                Menu("Presets") {
+                    Button("⇧⌫ (Recommended)") { selectPreset(.shiftBackspace) }
+                    Button("⌥⌘K") { selectPreset(.optionCommandK) }
+                    Button("⌃⇧Space") { selectPreset(.ctrlShiftSpace) }
+                }
+                .controlSize(.small)
             }
-            .controlSize(.small)
+
+            if let hintMessage {
+                Text(hintMessage)
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
         }
         .onDisappear {
             stopRecording()
         }
     }
 
+    private func selectPreset(_ preset: Hotkey) {
+        stopRecording()
+        hotkey = preset
+    }
+
     private func startRecording() {
         stopRecording()
+        hintMessage = nil
         isRecording = true
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             // Escape cancels shortcut capture.
@@ -46,7 +67,10 @@ struct HotkeyRecorderView: View {
             if event.modifierFlags.contains(.shift) { mods.insert(.shift) }
 
             // Require at least one modifier key so plain letters never steal normal typing.
-            guard !mods.isEmpty else { return nil }
+            guard !mods.isEmpty else {
+                hintMessage = "Include ⇧, ⌃, ⌥, or ⌘"
+                return nil
+            }
 
             let keyName = KeyPosition(rawValue: event.keyCode)?.displayName
                 ?? Self.specialKeyName(for: event.keyCode)
@@ -64,6 +88,7 @@ struct HotkeyRecorderView: View {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
         }
+        hintMessage = nil
         isRecording = false
     }
 

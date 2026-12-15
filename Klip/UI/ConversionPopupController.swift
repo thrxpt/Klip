@@ -6,9 +6,12 @@ final class ConversionPopupController {
     private var panel: NSPanel?
     private var hostingView: NSHostingView<ConversionPopupView>?
     private var dismissTask: Task<Void, Never>?
+    private var displayGeneration: UInt64 = 0
 
     func show(_ summary: FixSummary, hotkeyDisplay: String) {
         dismissTask?.cancel()
+        displayGeneration &+= 1
+        let gen = displayGeneration
 
         let content = ConversionPopupView(summary: summary, hotkeyDisplay: hotkeyDisplay)
         let panel = ensurePanel(rootView: content)
@@ -21,31 +24,41 @@ final class ConversionPopupController {
         let targetSize = hostingView?.fittingSize ?? NSSize(width: 280, height: 54)
         let screen = activeScreen()
         let origin = panelOrigin(for: targetSize, on: screen)
-        panel.setFrame(NSRect(origin: origin, size: targetSize), display: true)
+        let targetFrame = NSRect(origin: origin, size: targetSize)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
         if !panel.isVisible {
             panel.alphaValue = 0
+            if reduceMotion {
+                panel.setFrame(targetFrame, display: true)
+            } else {
+                panel.setFrame(NSRect(x: origin.x, y: origin.y - 4, width: targetSize.width, height: targetSize.height), display: true)
+            }
             panel.orderFrontRegardless()
         } else {
+            panel.setFrame(targetFrame, display: true)
             panel.orderFrontRegardless()
         }
 
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.12
+            context.duration = 0.14
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
+            if !reduceMotion {
+                panel.animator().setFrame(targetFrame, display: true)
+            }
         }
 
         dismissTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(1800))
-            guard !Task.isCancelled, let self, let panel = self.panel else { return }
+            guard !Task.isCancelled, let self, let panel = self.panel, self.displayGeneration == gen else { return }
             NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.22
-                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                context.duration = 0.11
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panel.animator().alphaValue = 0
             }, completionHandler: {
                 MainActor.assumeIsolated {
-                    if self.dismissTask?.isCancelled == false || self.dismissTask == nil {
+                    if self.displayGeneration == gen {
                         panel.orderOut(nil)
                     }
                 }
@@ -112,8 +125,8 @@ private struct ConversionPopupView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
 
-                    Text(summary.reverted ? "↩" : "→")
-                        .font(.caption.weight(.bold))
+                    Image(systemName: summary.reverted ? "arrow.uturn.backward" : "arrow.right")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.tertiary)
 
                     Text(truncated(summary.replacement))
@@ -138,7 +151,7 @@ private struct ConversionPopupView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: 420)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(.primary.opacity(0.14), lineWidth: 0.5)
@@ -162,14 +175,14 @@ private struct ConversionPopupView: View {
     private var subtitleText: String {
         if summary.reverted {
             if summary.origin == .auto {
-                return "คืนค่าเดิม · จำคำนี้ไว้แล้ว (\(hotkeyDisplay) สลับอีกครั้ง)"
+                return "Reverted & ignored · \(hotkeyDisplay) to switch"
             }
-            return "คืนค่าเดิม · \(hotkeyDisplay) สลับอีกครั้ง"
+            return "Reverted · \(hotkeyDisplay) to switch"
         }
         if summary.origin == .auto {
-            return "เปลี่ยนภาษาอัตโนมัติ · \(hotkeyDisplay) สลับกลับ"
+            return "Auto-fixed · \(hotkeyDisplay) to revert"
         }
-        return "สลับภาษา · \(hotkeyDisplay) สลับกลับ"
+        return "Switched · \(hotkeyDisplay) to toggle"
     }
 
     private func truncated(_ text: String) -> String {

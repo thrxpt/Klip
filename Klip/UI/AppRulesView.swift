@@ -6,38 +6,70 @@ struct AppRulesView: View {
     @Bindable var model: AppModel
 
     var body: some View {
+        let rules = model.settings.value.appRules
+
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Application Rules")
-                        .font(.title2.weight(.semibold))
-                    Text("Control whether Klip fixes automatically, only via hotkey, or stays off per application.")
+                    Text("App Rules")
+                        .font(.title3.weight(.semibold))
+                    Text("All apps auto-fix by default. Add an app to override its behavior.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+
                 Spacer()
+
+                Menu {
+                    let apps = model.frontmostApps.runningUserApps().filter { app in
+                        guard let bundleID = app.bundleID else { return false }
+                        return bundleID != Bundle.main.bundleIdentifier &&
+                            !rules.contains(where: { $0.bundleID == bundleID })
+                    }
+
+                    Section("Running Apps") {
+                        if apps.isEmpty {
+                            Text("No other running apps")
+                        } else {
+                            ForEach(apps, id: \.bundleID) { app in
+                                Button(app.name) {
+                                    model.setAutomation(.manualOnly, for: app)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button("Choose Application…") {
+                        chooseAppPanel()
+                    }
+                } label: {
+                    Label("Add App", systemImage: "plus")
+                }
             }
             .padding([.top, .horizontal], 16)
 
-            if model.settings.value.appRules.isEmpty {
+            Divider()
+
+            if rules.isEmpty {
                 ContentUnavailableView(
-                    "No Application Rules",
-                    systemImage: "app.badge.checkmark",
-                    description: Text("All apps use automatic mode by default. Add an app below to restrict it.")
+                    "Auto-Fix Enabled Everywhere",
+                    systemImage: "checkmark.circle",
+                    description: Text("Use Add App above to set specific apps to Hotkey Only or Off.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(model.settings.value.appRules) { rule in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(rule.displayName)
-                                    .font(.body.weight(.medium))
-                                Text(rule.bundleID)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
+                    ForEach(rules) { rule in
+                        HStack(spacing: 10) {
+                            AppIconView(bundleID: rule.bundleID, size: 24)
+
+                            Text(rule.displayName)
+                                .font(.body.weight(.medium))
+                                .lineLimit(1)
+                                .help(rule.bundleID)
 
                             Spacer()
 
@@ -51,12 +83,12 @@ struct AppRulesView: View {
                                     }
                                 }
                             )) {
-                                ForEach(Automation.allCases, id: \.self) { mode in
-                                    Text(mode.displayName).tag(mode)
-                                }
+                                Text("Auto-fix").tag(Automation.auto)
+                                Text("Hotkey Only").tag(Automation.manualOnly)
+                                Text("Off").tag(Automation.off)
                             }
                             .labelsHidden()
-                            .frame(width: 130)
+                            .frame(width: 120)
 
                             Button(role: .destructive) {
                                 model.settings.mutate { cfg in
@@ -66,41 +98,28 @@ struct AppRulesView: View {
                                 Image(systemName: "trash")
                             }
                             .buttonStyle(.borderless)
+                            .help("Remove rule")
                         }
                         .padding(.vertical, 2)
                     }
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            HStack {
-                Menu("Add Running App…") {
-                    let apps = model.frontmostApps.runningUserApps().filter { app in
-                        guard let bundleID = app.bundleID else { return false }
-                        return bundleID != Bundle.main.bundleIdentifier &&
-                            !model.settings.value.appRules.contains(where: { $0.bundleID == bundleID })
-                    }
-                    if apps.isEmpty {
-                        Text("All running apps already have rules")
-                    } else {
-                        ForEach(apps, id: \.bundleID) { app in
-                            Button(app.name) {
-                                model.setAutomation(.manualOnly, for: app)
-                            }
-                        }
-                    }
-                }
+            Divider()
 
-                Button("Choose App…") {
-                    chooseAppPanel()
-                }
+            HStack {
+                Text("\(rules.count) custom \(rules.count == 1 ? "rule" : "rules")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 Spacer()
 
                 Button("Clear All") {
                     model.settings.mutate { $0.appRules.removeAll() }
                 }
-                .disabled(model.settings.value.appRules.isEmpty)
+                .disabled(rules.isEmpty)
             }
             .padding([.horizontal, .bottom], 16)
         }

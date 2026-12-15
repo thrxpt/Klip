@@ -2,115 +2,109 @@ import SwiftUI
 
 struct GeneralSettingsView: View {
     @Bindable var model: AppModel
+    @State private var showAdvanced = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Form {
-            Section("Permissions & System Status") {
-                HStack {
-                    Image(systemName: model.permissions.isAccessibilityGranted ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(model.permissions.isAccessibilityGranted ? .green : .orange)
-                        .font(.title3)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Accessibility Permission")
-                            .font(.headline)
-                        Text(model.permissions.isAccessibilityGranted
-                             ? "Granted. Klip is monitoring typing globally."
-                             : "Required to watch keystrokes and replace garbled text.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
+            if !model.permissions.isAccessibilityGranted || !model.isThaiDictionaryReady {
+                Section("Setup Required") {
                     if !model.permissions.isAccessibilityGranted {
-                        Button("Grant…") {
-                            model.permissions.requestPrompt()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        Button("Open Settings") {
-                            model.permissions.openSystemSettings()
-                        }
-                    } else {
-                        Button("Refresh") {
-                            model.restartEngine()
-                        }
-                        .controlSize(.small)
-                    }
-                }
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.title3)
 
-                if !model.isThaiDictionaryReady {
-                    Label(
-                        "Thai dictionary in Dictionary.app appears disabled. Open Dictionary.app → Settings and enable พจนานุกรมภาษาไทย.",
-                        systemImage: "book.closed"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Accessibility Permission Required")
+                                    .font(.headline)
+                                Text("Grant access to monitor typing and fix wrong layouts.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer()
+
+                            Button("Grant Access") {
+                                model.permissions.requestPrompt()
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button("Open Privacy") {
+                                model.permissions.openSystemSettings()
+                            }
+                        }
+                    }
+
+                    if !model.isThaiDictionaryReady {
+                        Label(
+                            "Thai dictionary appears disabled. Open Dictionary.app → Settings and enable พจนานุกรมภาษาไทย.",
+                            systemImage: "book.closed"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    }
                 }
             }
 
-            Section("Auto-Correction Behavior") {
-                Toggle("Automatically fix wrong-layout words", isOn: Binding(
+            Section("Typing") {
+                if model.permissions.isAccessibilityGranted {
+                    HStack(spacing: 8) {
+                        StatusDot(color: statusDotColor)
+                        Text(model.statusSummary)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            model.restartEngine()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Restart keyboard monitor")
+                    }
+                }
+
+                Toggle("Auto-fix wrong language", isOn: Binding(
                     get: { model.settings.value.autoFixEnabled },
                     set: { enabled in model.settings.mutate { $0.autoFixEnabled = enabled } }
                 ))
 
-                Toggle("Fix immediately while typing (before Space)", isOn: Binding(
+                Toggle(isOn: Binding(
                     get: { model.settings.value.instantAutoFix },
                     set: { enabled in model.settings.mutate { $0.instantAutoFix = enabled } }
-                ))
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Fix immediately while typing")
+                        Text("Replaces as soon as the word is clear, before Space")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 .disabled(!model.settings.value.autoFixEnabled)
 
-                Picker("Confidence sensitivity", selection: Binding(
-                    get: { model.settings.value.autoFixThreshold },
-                    set: { level in model.settings.mutate { $0.autoFixThreshold = level } }
-                )) {
-                    Text("High confidence only (safest)").tag(Confidence.high)
-                    Text("Medium & High (recommended)").tag(Confidence.medium)
-                    Text("Include partial Thai matches").tag(Confidence.low)
-                }
-
-                Toggle("Switch macOS keyboard layout automatically after fixing", isOn: Binding(
+                Toggle("Switch keyboard layout after fixing", isOn: Binding(
                     get: { model.settings.value.switchInputSourceAfterFix },
                     set: { enabled in model.settings.mutate { $0.switchInputSourceAfterFix = enabled } }
                 ))
 
-                Toggle("Pressing Backspace right after an auto-fix reverts & learns word", isOn: Binding(
-                    get: { model.settings.value.revertOnBackspace },
-                    set: { enabled in model.settings.mutate { $0.revertOnBackspace = enabled } }
-                ))
-
                 HStack {
-                    Toggle("Show pop-up notification when converting", isOn: Binding(
+                    Toggle("Show notification pop-up", isOn: Binding(
                         get: { model.settings.value.showConversionPopup },
                         set: { enabled in model.settings.mutate { $0.showConversionPopup = enabled } }
                     ))
                     Spacer()
-                    Button("Test") {
+                    Button("Preview") {
                         model.previewPopup()
                     }
                     .controlSize(.small)
                 }
             }
 
-            Section("Keyboard Layout Pair") {
-                Picker("Thai Layout", selection: Binding(
-                    get: { model.settings.value.layoutPair.thai },
-                    set: { layout in model.settings.mutate { $0.layoutPair.thai = layout } }
-                )) {
-                    ForEach(LayoutID.thaiVariants, id: \.self) { variant in
-                        let installed = model.inputSources.isInstalled(variant)
-                        Text(installed ? variant.displayName : "\(variant.displayName) (not enabled in System Settings)")
-                            .tag(variant)
-                    }
-                }
-            }
-
-            Section("Manual Convert & Toggle Shortcut") {
-                HStack {
+            Section("Shortcut & Keyboard") {
+                HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Convert last word or selection")
-                        Text("Default ⇧⌫ (Shift + Backspace). Press immediately after a fix to revert & ignore.")
+                        Text("Switch last word or selection")
+                        Text("Press again to toggle back and forth")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -120,16 +114,83 @@ struct GeneralSettingsView: View {
                         set: { hk in model.settings.mutate { $0.convertHotkey = hk } }
                     ))
                 }
-            }
 
-            Section("Startup") {
+                Picker("Thai layout", selection: Binding(
+                    get: { model.settings.value.layoutPair.thai },
+                    set: { layout in model.settings.mutate { $0.layoutPair.thai = layout } }
+                )) {
+                    ForEach(LayoutID.thaiVariants, id: \.self) { variant in
+                        let installed = model.inputSources.isInstalled(variant)
+                        Text(installed ? variant.displayName : "\(variant.displayName) (Not Installed)")
+                            .tag(variant)
+                    }
+                }
+
                 Toggle("Launch Klip at login", isOn: Binding(
                     get: { model.launchAtLogin },
                     set: { enabled in model.setLaunchAtLogin(enabled) }
                 ))
             }
+
+            Section {
+                Button {
+                    if reduceMotion {
+                        showAdvanced.toggle()
+                    } else {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            showAdvanced.toggle()
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text("Advanced")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(showAdvanced ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if showAdvanced {
+                    Toggle(isOn: Binding(
+                        get: { model.settings.value.revertOnBackspace },
+                        set: { enabled in model.settings.mutate { $0.revertOnBackspace = enabled } }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Backspace reverts & ignores word")
+                            Text("Pressing Backspace right after an auto-fix restores your typing and ignores it.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Picker("Auto-fix strictness", selection: Binding(
+                        get: { model.settings.value.autoFixThreshold },
+                        set: { level in model.settings.mutate { $0.autoFixThreshold = level } }
+                    )) {
+                        Text("Strict (safest)").tag(Confidence.high)
+                        Text("Balanced (recommended)").tag(Confidence.medium)
+                        Text("Broad (includes partial Thai)").tag(Confidence.low)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .padding(.vertical, 8)
+    }
+
+    private var statusDotColor: Color {
+        switch model.status {
+        case .running:
+            return model.isAutoFixActive ? .green : .orange
+        case .needsAccessibility, .failed:
+            return .red
+        case .starting, .suspended:
+            return .orange
+        }
     }
 }

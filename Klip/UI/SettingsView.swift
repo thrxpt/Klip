@@ -10,21 +10,16 @@ struct SettingsView: View {
                     Label("General", systemImage: "gearshape")
                 }
 
+            WordsSettingsView(model: model)
+                .tabItem {
+                    Label("Words", systemImage: "character.book.closed")
+                }
+
             AppRulesView(model: model)
                 .tabItem {
                     Label("Apps", systemImage: "app.badge.checkmark")
                 }
-
-            CustomDictionaryView(model: model)
-                .tabItem {
-                    Label("Dictionary", systemImage: "character.book.closed")
-                }
-
-            IgnoredWordsView(model: model)
-                .tabItem {
-                    Label("Ignored Words", systemImage: "text.badge.minus")
-                }
         }
-        .frame(width: 540, height: 440)
+        .frame(width: 520, height: 460)
     }
 }

@@ -14,11 +14,11 @@ final class AppModel {
 
         var label: String {
             switch self {
-            case .needsAccessibility: return "Accessibility Required"
+            case .needsAccessibility: return "Needs Permission"
             case .starting: return "Starting…"
             case .running: return "Active"
-            case .suspended(.secureInput): return "Paused (Secure Input)"
-            case .suspended(.appExcluded): return "Paused in Current App"
+            case .suspended(.secureInput): return "Paused in Password Field"
+            case .suspended(.appExcluded): return "Off in Current App"
             case .suspended(.unsupportedLayout): return "Unsupported Keyboard Layout"
             case .failed(let message): return "Error: \(message)"
             }
@@ -61,6 +61,24 @@ final class AppModel {
         isThaiDictionaryAvailable
     }
 
+    var isAutoFixActive: Bool {
+        status == .running && settings.value.autoFixEnabled
+    }
+
+    var statusSummary: String {
+        if status == .running && !settings.value.autoFixEnabled {
+            return "Manual only · \(settings.value.convertHotkey.displayString)"
+        }
+        return status.label
+    }
+
+    var menuBarSymbolName: String {
+        if status == .running && !settings.value.autoFixEnabled {
+            return "pause.circle"
+        }
+        return status.symbolName
+    }
+
     init(startServices: Bool = true) {
         self.settings = SettingsStore()
         self.launchAtLogin = loginItem.isEnabled
@@ -69,6 +87,7 @@ final class AppModel {
 
         settings.onChange = { [weak self] newSettings in
             self?.engine?.update(settings: newSettings)
+            self?.refreshPassiveStatus()
         }
 
         frontmostApps.observeChanges { [weak self] app in
@@ -185,6 +204,20 @@ final class AppModel {
         settings.mutate { $0.customDictionary.removeAll() }
     }
 
+    func canAddToCustomDictionary(_ text: String) -> Bool {
+        if case .success = CustomDictionary.validate(text) {
+            return true
+        }
+        return false
+    }
+
+    func isInCustomDictionary(_ text: String) -> Bool {
+        guard case .success(let validated) = CustomDictionary.validate(text) else {
+            return false
+        }
+        return settings.value.customDictionary.contains(validated.displayText, script: validated.script)
+    }
+
     func setAutomation(_ automation: Automation, for app: AppIdentity) {
         guard let bundleID = app.bundleID else { return }
         settings.mutate { cfg in
@@ -217,7 +250,7 @@ final class AppModel {
               let bundleID = app.bundleID,
               bundleID != Bundle.main.bundleIdentifier else { return }
         let current = settings.value.automation(for: bundleID)
-        let next: Automation = (current == .manualOnly) ? .auto : .manualOnly
+        let next: Automation = (current == .auto) ? .manualOnly : .auto
         setAutomation(next, for: app)
     }
 

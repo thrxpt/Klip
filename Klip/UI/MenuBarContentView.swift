@@ -6,7 +6,7 @@ struct MenuBarContentView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             statusHeader
 
             if !model.permissions.isAccessibilityGranted {
@@ -17,67 +17,85 @@ struct MenuBarContentView: View {
                 thaiDictionaryBanner
             }
 
+            if let targetApp = model.frontmostApps.lastExternalApp,
+               let bundleID = targetApp.bundleID,
+               bundleID != Bundle.main.bundleIdentifier {
+                Divider()
+                currentAppRow(targetApp, bundleID: bundleID)
+            }
+
             Divider()
 
-            togglesSection
-
-            if let latest = model.history.items.first {
-                Divider()
-                latestConversionRow(latest)
-            }
+            recentSection
 
             Divider()
 
             footerActions
         }
         .padding(14)
-        .frame(width: 295)
+        .frame(width: 300)
     }
 
     private var statusHeader: some View {
         HStack(spacing: 10) {
-            Image(systemName: model.status.symbolName)
-                .font(.title3)
-                .foregroundStyle(statusColor)
-                .frame(width: 22)
+            StatusDot(color: statusColor)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Klip")
-                    .font(.headline)
-                Text(model.status.label)
+                HStack(spacing: 6) {
+                    Text("Klip")
+                        .font(.headline)
+
+                    if let layout = model.inputSources.currentLayout {
+                        Text(layout.script == .thai ? "TH" : "EN")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                            .help(layout.displayName)
+                    }
+                }
+
+                Text(model.statusSummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
             Spacer()
 
-            if let layout = model.inputSources.currentLayout {
-                Text(layout.displayName)
-                    .font(.caption2.weight(.medium))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(.quaternary, in: Capsule())
-            }
+            Toggle("Auto-fix while typing", isOn: Binding(
+                get: { model.settings.value.autoFixEnabled },
+                set: { enabled in model.settings.mutate { $0.autoFixEnabled = enabled } }
+            ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+            .disabled(!model.permissions.isAccessibilityGranted)
         }
     }
 
     private var statusColor: Color {
         switch model.status {
-        case .running: return .green
-        case .starting: return .orange
-        case .needsAccessibility, .failed: return .red
-        case .suspended: return .orange
+        case .needsAccessibility, .failed:
+            return .red
+        case .running:
+            return model.isAutoFixActive ? .green : .orange
+        case .starting, .suspended:
+            return .orange
         }
     }
 
     private var accessibilityBanner: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Enable Accessibility so Klip can watch keystrokes and replace wrong-layout text.")
+            Text("Accessibility Permission Needed")
+                .font(.caption.weight(.semibold))
+            Text("Grant access so Klip can monitor keystrokes and replace wrong-layout text.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                Button("Grant Permission") {
+                Button("Grant Access") {
                     model.permissions.requestPrompt()
                 }
                 .buttonStyle(.borderedProminent)
@@ -91,84 +109,126 @@ struct MenuBarContentView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var thaiDictionaryBanner: some View {
-        Text("Thai system dictionary was not detected. Enable พจนานุกรมภาษาไทย in Dictionary.app settings.")
+        Label("Thai dictionary is disabled in Dictionary.app settings (พจนานุกรมภาษาไทย).", systemImage: "book.closed")
             .font(.caption)
             .foregroundStyle(.secondary)
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            .background(.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private var togglesSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle("Auto-fix while typing", isOn: Binding(
-                get: { model.settings.value.autoFixEnabled },
-                set: { enabled in model.settings.mutate { $0.autoFixEnabled = enabled } }
-            ))
+    private func currentAppRow(_ targetApp: AppIdentity, bundleID: String) -> some View {
+        let isAutoEnabled = model.settings.value.automation(for: bundleID) == .auto
+        return HStack(spacing: 8) {
+            AppIconView(bundleID: bundleID, size: 18)
 
-            Toggle("Instant mid-word fix", isOn: Binding(
-                get: { model.settings.value.instantAutoFix },
-                set: { enabled in model.settings.mutate { $0.instantAutoFix = enabled } }
+            Text("Auto-fix in \(targetApp.name)")
+                .font(.subheadline)
+                .lineLimit(1)
+
+            Spacer()
+
+            Toggle("Auto-fix in \(targetApp.name)", isOn: Binding(
+                get: { isAutoEnabled },
+                set: { enabled in
+                    model.setAutomation(enabled ? .auto : .manualOnly, for: targetApp)
+                }
             ))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
             .disabled(!model.settings.value.autoFixEnabled)
+        }
+    }
 
-            Toggle("Auto-switch keyboard layout", isOn: Binding(
-                get: { model.settings.value.switchInputSourceAfterFix },
-                set: { enabled in model.settings.mutate { $0.switchInputSourceAfterFix = enabled } }
-            ))
+    private var recentSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Recent")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
 
-            if let targetApp = model.frontmostApps.lastExternalApp,
-               let bundleID = targetApp.bundleID,
-               bundleID != Bundle.main.bundleIdentifier {
-                let isManualOnly = model.settings.value.automation(for: bundleID) == .manualOnly
-                Toggle("Manual only in \(targetApp.name)", isOn: Binding(
-                    get: { isManualOnly },
-                    set: { _ in model.toggleManualOnlyForFrontmostApp() }
-                ))
+                Spacer()
+
+                HStack(spacing: 4) {
+                    Text("Switch")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    KeycapBadge(text: model.settings.value.convertHotkey.displayString)
+                }
             }
 
-            HStack {
-                Text("Manual hotkey")
+            if model.history.items.isEmpty {
+                Text("Press \(model.settings.value.convertHotkey.displayString) anytime to switch the last word or selection.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Spacer()
-                Text(model.settings.value.convertHotkey.displayString)
-                    .font(.caption.monospaced())
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(Array(model.history.items.prefix(3))) { item in
+                        recentConversionRow(item)
+                    }
+                }
             }
         }
     }
 
-    private func latestConversionRow(_ item: FixSummary) -> some View {
+    private func recentConversionRow(_ item: FixSummary) -> some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("\(item.original) → \(item.replacement)")
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                Text(item.reverted ? "Reverted" : (item.origin == .auto ? "Auto-fixed" : "Manual"))
-                    .font(.caption2)
+            HStack(spacing: 5) {
+                Text(item.original)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Image(systemName: item.reverted ? "arrow.uturn.backward" : "arrow.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+
+                Text(item.replacement)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+
+                if item.reverted {
+                    Text("Reverted")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(.quaternary, in: Capsule())
+                }
             }
+            .font(.caption)
+
             Spacer()
-            Button("Ignore") {
-                model.ignoreWord(item.original, learned: false)
+
+            if item.origin == .auto && !item.reverted {
+                let isIgnored = model.settings.value.ignoreList.contains(item.original)
+                Button(isIgnored ? "Ignored" : "Ignore") {
+                    model.ignoreWord(item.original, learned: false)
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+                .disabled(isIgnored)
+            } else if item.origin == .manual && !item.reverted && model.canAddToCustomDictionary(item.replacement) {
+                let isAdded = model.isInCustomDictionary(item.replacement)
+                Button(isAdded ? "In Dict" : "+ Dict") {
+                    _ = model.addCustomWords(from: item.replacement)
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+                .disabled(isAdded)
             }
-            .controlSize(.mini)
-            .buttonStyle(.bordered)
-            .disabled(model.settings.value.ignoreList.contains(item.original))
         }
     }
 
     private var footerActions: some View {
         HStack {
             SettingsLink {
-                Text("Settings…")
+                Label("Settings…", systemImage: "gearshape")
             }
             .simultaneousGesture(TapGesture().onEnded {
                 dismiss()
