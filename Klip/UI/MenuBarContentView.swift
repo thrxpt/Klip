@@ -19,6 +19,10 @@ struct MenuBarContentView: View {
                 thaiDictionaryBanner
             }
 
+            if let update = model.availableUpdate {
+                updateAvailableBanner(update)
+            }
+
             if let targetApp = model.frontmostApps.lastExternalApp,
                let bundleID = targetApp.bundleID,
                bundleID != Bundle.main.bundleIdentifier {
@@ -126,6 +130,35 @@ struct MenuBarContentView: View {
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func updateAvailableBanner(_ update: AvailableUpdate) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(.blue)
+                .font(.subheadline)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Update Available")
+                    .font(.caption.weight(.semibold))
+                Text("Klip \(update.displayTag) is ready to install.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button("Update") {
+                dismiss()
+                model.updater.checkForUpdates()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func currentAppRow(_ targetApp: AppIdentity, bundleID: String) -> some View {

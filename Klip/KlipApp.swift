@@ -5,8 +5,13 @@ struct KlipApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        MenuBarExtra("Klip", systemImage: model.menuBarSymbolName) {
+        MenuBarExtra {
             MenuBarContentView(model: model)
+        } label: {
+            MenuBarIconView(
+                symbolName: model.menuBarSymbolName,
+                showsUpdateBadge: model.hasAvailableUpdate
+            )
         }
         .menuBarExtraStyle(.window)
 

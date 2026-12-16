@@ -70,15 +70,13 @@ jobs:
             --build-number "$BUILD_NUMBER" \
             --output-dir build/release
 
-      - name: Publish GitHub Release
+      - name: Prepare release notes
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
-          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
         run: |
           SHA256="$(awk '{print $1}' build/release/SHA256SUMS.txt)"
-          DMG_FILE="build/release/Klip-${VERSION}.dmg"
 
           cat <<'NOTES' > build/release/RELEASE_NOTES.md
           ## Installation
@@ -119,18 +117,59 @@ jobs:
               printf '\n---\n\n'
               printf '%s\n' "$GENERATED_NOTES"
             } >> build/release/RELEASE_NOTES.md
+            printf '%s\n' "$GENERATED_NOTES" > build/release/SPARKLE_NOTES.md
+          else
+            printf 'Klip %s release.\n' "$TAG" > build/release/SPARKLE_NOTES.md
+          fi
+
+      - name: Generate Sparkle appcast
+        if: steps.version.outputs.is_prerelease != 'true'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          PUBLIC_KEY="$(plutil -extract SUPublicEDKey raw Config/Info.plist 2>/dev/null || true)"
+          if [[ -z "${SPARKLE_PRIVATE_KEY}" ]]; then
+            if [[ -z "${PUBLIC_KEY}" ]]; then
+              echo "::warning::SPARKLE_PRIVATE_KEY secret is not set and Config/Info.plist SUPublicEDKey is empty; skipping Sparkle appcast.xml generation."
+              exit 0
+            fi
+            echo "Error: SUPublicEDKey is set in Config/Info.plist, so SPARKLE_PRIVATE_KEY secret is required to generate appcast.xml" >&2
+            exit 1
+          fi
+
+          ./scripts/generate-appcast.sh \
+            "build/release/Klip-${VERSION}.dmg" \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --output "build/release/appcast.xml" \
+            --notes-file "build/release/SPARKLE_NOTES.md" \
+            --previous-appcast-url "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
+        run: |
+          DMG_FILE="build/release/Klip-${VERSION}.dmg"
+          RELEASE_ASSETS=("$DMG_FILE" "build/release/SHA256SUMS.txt")
+          if [[ -f build/release/appcast.xml ]]; then
+            RELEASE_ASSETS+=("build/release/appcast.xml")
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$DMG_FILE" build/release/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" "${RELEASE_ASSETS[@]}" --clobber
             gh release edit "$TAG" \
               --title "Klip ${TAG}" \
               --notes-file build/release/RELEASE_NOTES.md \
               --prerelease="$IS_PRERELEASE"
           else
             gh release create "$TAG" \
-              "$DMG_FILE" \
-              build/release/SHA256SUMS.txt \
+              "${RELEASE_ASSETS[@]}" \
               --target "$GITHUB_SHA" \
               --title "Klip ${TAG}" \
               --notes-file build/release/RELEASE_NOTES.md \
