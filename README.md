@@ -1,6 +1,21 @@
-# Klip
+<h1 align="center">
+  <br>
+  <img src="Klip/Assets.xcassets/AppIcon.appiconset/icon_256x256.png" alt="Klip" width="128">
+  <br>
+  Klip
+  <br>
+</h1>
 
-A native macOS menu bar utility that fixes Thai and English text typed on the wrong keyboard layout. For example, `l;ylfu` becomes `สวัสดี` and `แนพพำแะ` becomes `correct`.
+<h3 align="center">Fix Thai &amp; English text typed on the wrong keyboard layout</h3>
+
+<p align="center">
+  <a href="https://github.com/thrxpt/Klip/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/release/thrxpt/Klip.svg?size=sm&amp;mode=dark"><img alt="Latest release" src="https://shieldcn.dev/github/release/thrxpt/Klip.svg?size=sm&amp;mode=light"></picture></a>
+  <a href="https://github.com/thrxpt/Klip/actions/workflows/ci.yml"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/ci/thrxpt/Klip.svg?variant=secondary&amp;size=sm&amp;mode=dark"><img alt="CI" src="https://shieldcn.dev/github/ci/thrxpt/Klip.svg?variant=secondary&amp;size=sm&amp;mode=light"></picture></a>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/macOS-14%2B.svg?variant=secondary&amp;logo=apple&amp;size=sm&amp;mode=dark"><img alt="macOS 14+" src="https://shieldcn.dev/badge/macOS-14%2B.svg?variant=secondary&amp;logo=apple&amp;size=sm&amp;mode=light"></picture>
+  <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/license/thrxpt/Klip.svg?variant=ghost&amp;size=sm&amp;mode=dark"><img alt="MIT License" src="https://shieldcn.dev/github/license/thrxpt/Klip.svg?variant=ghost&amp;size=sm&amp;mode=light"></picture></a>
+</p>
+
+**Klip** is a native macOS menu bar utility that fixes Thai and English text typed on the wrong keyboard layout. For example, `l;ylfu` becomes `สวัสดี` and `แนพพำแะ` becomes `correct`.
 
 ## Requirements
 
