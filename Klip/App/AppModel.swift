@@ -35,9 +35,24 @@ final class AppModel {
         }
     }
 
+    typealias EngineFactory = @MainActor (
+        _ settings: KlipSettings,
+        _ lexicon: any Lexicon,
+        _ segmenter: any WordSegmenter,
+        _ frontmost: AppIdentity?,
+        _ activeLayout: LayoutID?
+    ) -> any LiveEngineControlling
+
+    nonisolated static let defaultEngineStartRetryDelays: [Duration] = [
+        .milliseconds(200),
+        .milliseconds(400),
+        .milliseconds(800),
+        .milliseconds(1500),
+    ]
+
     let settings: SettingsStore
     let history = ConversionHistory(capacity: 50)
-    let permissions = PermissionMonitor()
+    let permissions: PermissionMonitor
     let inputSources = InputSourceController()
     let frontmostApps = FrontmostAppObserver()
     let loginItem = LoginItemController()
@@ -51,7 +66,9 @@ final class AppModel {
 
     private let selectionConverter = SelectionConverter()
     private let popup = ConversionPopupController()
-    private var engine: LiveEngine?
+    private let engineFactory: EngineFactory
+    private let engineStartRetryDelays: [Duration]
+    private var engine: (any LiveEngineControlling)?
     private var effectsTask: Task<Void, Never>?
     private var delayedLayoutRefreshTask: Task<Void, Never>?
 
@@ -89,11 +106,40 @@ final class AppModel {
         updater.hasAvailableUpdate
     }
 
-    init(startServices: Bool = true) {
-        self.settings = SettingsStore()
+    convenience init(startServices: Bool = true) {
+        self.init(
+            startServices: startServices,
+            settings: SettingsStore(),
+            permissions: PermissionMonitor(),
+            engineFactory: { settings, lexicon, segmenter, frontmost, activeLayout in
+                LiveEngine(
+                    settings: settings,
+                    lexicon: lexicon,
+                    segmenter: segmenter,
+                    frontmost: frontmost,
+                    activeLayout: activeLayout
+                )
+            },
+            engineStartRetryDelays: Self.defaultEngineStartRetryDelays,
+            runInTests: false
+        )
+    }
+
+    init(
+        startServices: Bool = true,
+        settings: SettingsStore,
+        permissions: PermissionMonitor,
+        engineFactory: @escaping EngineFactory,
+        engineStartRetryDelays: [Duration] = AppModel.defaultEngineStartRetryDelays,
+        runInTests: Bool = false
+    ) {
+        self.settings = settings
+        self.permissions = permissions
+        self.engineFactory = engineFactory
+        self.engineStartRetryDelays = engineStartRetryDelays
         self.launchAtLogin = loginItem.isEnabled
 
-        guard startServices, !isRunningUnderTests else { return }
+        guard startServices, (runInTests || !isRunningUnderTests) else { return }
 
         settings.onChange = { [weak self] newSettings in
             self?.engine?.update(settings: newSettings)
@@ -127,16 +173,18 @@ final class AppModel {
             }
         }
 
-        Task { [weak self] in
-            let thaiReady = await Task.detached(priority: .utility) {
-                let lex = DictionaryServicesLexicon.shared
-                lex.warmUp()
-                return lex.isThaiDictionaryAvailable
-            }.value
-            self?.isThaiDictionaryAvailable = thaiReady
-        }
+        if !isRunningUnderTests {
+            Task { [weak self] in
+                let thaiReady = await Task.detached(priority: .utility) {
+                    let lex = DictionaryServicesLexicon.shared
+                    lex.warmUp()
+                    return lex.isThaiDictionaryAvailable
+                }.value
+                self?.isThaiDictionaryAvailable = thaiReady
+            }
 
-        updater.start(automaticallyChecksForUpdates: settings.value.automaticallyCheckForUpdates)
+            updater.start(automaticallyChecksForUpdates: settings.value.automaticallyCheckForUpdates)
+        }
         bootEngineOrPollPermissions()
     }
 
@@ -163,12 +211,12 @@ final class AppModel {
         }
 
         status = .starting
-        let live = LiveEngine(
-            settings: settings.value,
-            lexicon: lexicon,
-            segmenter: segmenter,
-            frontmost: frontmostApps.current,
-            activeLayout: inputSources.currentLayout
+        let live = engineFactory(
+            settings.value,
+            lexicon,
+            segmenter,
+            frontmostApps.current,
+            inputSources.currentLayout
         )
         live.onObservedLayout = { [weak self] layout in
             Task { @MainActor [weak self] in
@@ -320,7 +368,7 @@ final class AppModel {
         setAutomation(next, for: app)
     }
 
-    private func listenToEffects(from live: LiveEngine) {
+    private func listenToEffects(from live: any LiveEngineControlling) {
         effectsTask?.cancel()
         effectsTask = Task { [weak self] in
             for await effect in live.sideEffects {
