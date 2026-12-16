@@ -23,8 +23,26 @@ nonisolated enum LiveEngineError: Error, LocalizedError {
     }
 }
 
+nonisolated protocol LiveEngineControlling: AnyObject, Sendable {
+    var sideEffects: AsyncStream<SessionSideEffect> { get }
+    var onObservedLayout: (@Sendable (LayoutID) -> Void)? { get set }
+
+    func start() throws
+    func stop()
+    func update(settings: KlipSettings)
+    func update(frontmost app: AppIdentity?)
+    func update(activeLayout layout: LayoutID?)
+    func notifyInputSourceSwitched()
+    func seedPastedConversion(
+        original: String,
+        replacement: String,
+        sourceLayout: LayoutID,
+        targetLayout: LayoutID
+    )
+}
+
 /// Runs CGEventTap and TypingSession strictly confined to one dedicated `klip.tap` RunLoop thread.
-nonisolated final class LiveEngine: @unchecked Sendable {
+nonisolated final class LiveEngine: LiveEngineControlling, @unchecked Sendable {
     private struct HeldKey {
         let keyCode: UInt16
         let isKeyDown: Bool

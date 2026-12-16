@@ -35,9 +35,24 @@ final class AppModel {
         }
     }
 
+    typealias EngineFactory = @MainActor (
+        _ settings: KlipSettings,
+        _ lexicon: any Lexicon,
+        _ segmenter: any WordSegmenter,
+        _ frontmost: AppIdentity?,
+        _ activeLayout: LayoutID?
+    ) -> any LiveEngineControlling
+
+    nonisolated static let defaultEngineStartRetryDelays: [Duration] = [
+        .milliseconds(200),
+        .milliseconds(400),
+        .milliseconds(800),
+        .milliseconds(1500),
+    ]
+
     let settings: SettingsStore
     let history = ConversionHistory(capacity: 50)
-    let permissions = PermissionMonitor()
+    let permissions: PermissionMonitor
     let inputSources = InputSourceController()
     let frontmostApps = FrontmostAppObserver()
     let loginItem = LoginItemController()
@@ -51,9 +66,12 @@ final class AppModel {
 
     private let selectionConverter = SelectionConverter()
     private let popup = ConversionPopupController()
-    private var engine: LiveEngine?
+    private let engineFactory: EngineFactory
+    private let engineStartRetryDelays: [Duration]
+    private var engine: (any LiveEngineControlling)?
     private var effectsTask: Task<Void, Never>?
     private var delayedLayoutRefreshTask: Task<Void, Never>?
+    private var engineStartRetryTask: Task<Void, Never>?
 
     var isRunningUnderTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -89,11 +107,39 @@ final class AppModel {
         updater.hasAvailableUpdate
     }
 
-    init(startServices: Bool = true) {
-        self.settings = SettingsStore()
+    convenience init(startServices: Bool = true) {
+        let startsServices = startServices
+            && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        self.init(
+            startServices: startsServices,
+            settings: SettingsStore(),
+            permissions: PermissionMonitor(),
+            engineFactory: { settings, lexicon, segmenter, frontmost, activeLayout in
+                LiveEngine(
+                    settings: settings,
+                    lexicon: lexicon,
+                    segmenter: segmenter,
+                    frontmost: frontmost,
+                    activeLayout: activeLayout
+                )
+            }
+        )
+    }
+
+    init(
+        startServices: Bool,
+        settings: SettingsStore,
+        permissions: PermissionMonitor,
+        engineFactory: @escaping EngineFactory,
+        engineStartRetryDelays: [Duration] = AppModel.defaultEngineStartRetryDelays
+    ) {
+        self.settings = settings
+        self.permissions = permissions
+        self.engineFactory = engineFactory
+        self.engineStartRetryDelays = engineStartRetryDelays
         self.launchAtLogin = loginItem.isEnabled
 
-        guard startServices, !isRunningUnderTests else { return }
+        guard startServices else { return }
 
         settings.onChange = { [weak self] newSettings in
             self?.engine?.update(settings: newSettings)
@@ -120,55 +166,68 @@ final class AppModel {
             if granted {
                 self.startEngine()
             } else {
-                if self.engine != nil {
-                    self.stopEngine()
-                }
+                self.stopEngine()
                 self.bootEngineOrPollPermissions()
             }
         }
 
-        Task { [weak self] in
-            let thaiReady = await Task.detached(priority: .utility) {
-                let lex = DictionaryServicesLexicon.shared
-                lex.warmUp()
-                return lex.isThaiDictionaryAvailable
-            }.value
-            self?.isThaiDictionaryAvailable = thaiReady
-        }
+        if !isRunningUnderTests {
+            Task { [weak self] in
+                let thaiReady = await Task.detached(priority: .utility) {
+                    let lex = DictionaryServicesLexicon.shared
+                    lex.warmUp()
+                    return lex.isThaiDictionaryAvailable
+                }.value
+                self?.isThaiDictionaryAvailable = thaiReady
+            }
 
-        updater.start(automaticallyChecksForUpdates: settings.value.automaticallyCheckForUpdates)
+            updater.start(automaticallyChecksForUpdates: settings.value.automaticallyCheckForUpdates)
+        }
         bootEngineOrPollPermissions()
     }
 
     func bootEngineOrPollPermissions() {
-        permissions.refresh()
-        if permissions.isAccessibilityGranted {
-            startEngine()
-        } else {
+        if !refreshPermissionAndStartEngine() {
             status = .needsAccessibility
-            permissions.startPollingUntilGranted { [weak self] in
-                self?.startEngine()
-            }
+            permissions.startPollingUntilGranted()
         }
     }
 
     func startEngine() {
-        guard engine == nil else {
-            refreshPassiveStatus()
-            return
+        startEngine(retryIndex: 0)
+    }
+
+    private func refreshPermissionAndStartEngine() -> Bool {
+        let wasAlreadyGranted = permissions.isAccessibilityGranted
+        permissions.refresh()
+        guard permissions.isAccessibilityGranted else { return false }
+        if wasAlreadyGranted && engine == nil && engineStartRetryTask == nil {
+            startEngine()
         }
+        return true
+    }
+
+    private func startEngine(retryIndex: Int) {
         guard permissions.isAccessibilityGranted else {
             status = .needsAccessibility
             return
         }
+        guard engine == nil else {
+            refreshPassiveStatus()
+            return
+        }
+        guard engineStartRetryTask == nil else {
+            status = .starting
+            return
+        }
 
         status = .starting
-        let live = LiveEngine(
-            settings: settings.value,
-            lexicon: lexicon,
-            segmenter: segmenter,
-            frontmost: frontmostApps.current,
-            activeLayout: inputSources.currentLayout
+        let live = engineFactory(
+            settings.value,
+            lexicon,
+            segmenter,
+            frontmostApps.current,
+            inputSources.currentLayout
         )
         live.onObservedLayout = { [weak self] layout in
             Task { @MainActor [weak self] in
@@ -184,22 +243,32 @@ final class AppModel {
             refreshPassiveStatus()
             listenToEffects(from: live)
         } catch {
-            self.engine = nil
-            status = .failed(error.localizedDescription)
+            permissions.refresh()
+            guard permissions.isAccessibilityGranted else {
+                status = .needsAccessibility
+                permissions.startPollingUntilGranted()
+                return
+            }
+
+            if retryIndex < engineStartRetryDelays.count {
+                status = .starting
+                let delay = engineStartRetryDelays[retryIndex]
+                engineStartRetryTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: delay)
+                    guard !Task.isCancelled, let self else { return }
+                    self.engineStartRetryTask = nil
+                    self.startEngine(retryIndex: retryIndex + 1)
+                }
+            } else {
+                status = .failed(error.localizedDescription)
+            }
         }
     }
 
     func refreshOnMenuBarOpen() {
         frontmostApps.refresh()
-        permissions.refresh()
-        if permissions.isAccessibilityGranted {
-            if engine == nil {
-                startEngine()
-            }
-        } else {
-            if engine != nil {
-                stopEngine()
-            }
+        if !refreshPermissionAndStartEngine() {
+            stopEngine()
             bootEngineOrPollPermissions()
         }
         refreshInputSourceFromSystem()
@@ -211,6 +280,8 @@ final class AppModel {
     }
 
     func stopEngine() {
+        engineStartRetryTask?.cancel()
+        engineStartRetryTask = nil
         delayedLayoutRefreshTask?.cancel()
         delayedLayoutRefreshTask = nil
         effectsTask?.cancel()
@@ -320,7 +391,7 @@ final class AppModel {
         setAutomation(next, for: app)
     }
 
-    private func listenToEffects(from live: LiveEngine) {
+    private func listenToEffects(from live: any LiveEngineControlling) {
         effectsTask?.cancel()
         effectsTask = Task { [weak self] in
             for await effect in live.sideEffects {
@@ -435,7 +506,13 @@ final class AppModel {
             return
         }
         guard engine != nil else {
-            status = .starting
+            if engineStartRetryTask != nil {
+                status = .starting
+            } else if case .failed = status {
+                return
+            } else {
+                startEngine()
+            }
             return
         }
         if let bundleID = frontmostApps.current?.bundleID,
