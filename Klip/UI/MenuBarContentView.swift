@@ -98,23 +98,21 @@ struct MenuBarContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Accessibility Permission Needed")
                 .font(.caption.weight(.semibold))
-            Text("Grant access so Klip can monitor keystrokes and replace wrong-layout text.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                model.permissions.didRequestAccess
+                    ? "Turn on Klip in Privacy & Security → Accessibility. If Klip isn't listed, click + to add it."
+                    : "Grant access so Klip can monitor keystrokes and replace wrong-layout text."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 8) {
-                Button("Grant Access") {
-                    model.permissions.requestPrompt()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-
-                Button("Open Privacy") {
-                    model.permissions.openSystemSettings()
-                }
-                .controlSize(.small)
+            Button("Grant Access") {
+                model.permissions.requestPrompt()
+                dismiss()
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)

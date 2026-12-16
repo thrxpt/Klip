@@ -18,9 +18,13 @@ struct GeneralSettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Accessibility Permission Required")
                                     .font(.headline)
-                                Text("Grant access to monitor typing and fix wrong layouts.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                Text(
+                                    model.permissions.didRequestAccess
+                                        ? "Turn on Klip in Privacy & Security → Accessibility (click + if Klip isn't listed)."
+                                        : "Grant access to monitor typing and fix wrong layouts."
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             }
 
                             Spacer()
@@ -29,10 +33,6 @@ struct GeneralSettingsView: View {
                                 model.permissions.requestPrompt()
                             }
                             .buttonStyle(.borderedProminent)
-
-                            Button("Open Privacy") {
-                                model.permissions.openSystemSettings()
-                            }
                         }
                     }
 

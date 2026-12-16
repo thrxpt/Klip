@@ -1,5 +1,7 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
+import Darwin
 import Foundation
 import Observation
 
@@ -7,48 +9,229 @@ import Observation
 @Observable
 final class PermissionMonitor {
     private(set) var isAccessibilityGranted: Bool = false
-    private var pollTask: Task<Void, Never>?
+    private(set) var didRequestAccess: Bool = false
 
-    init() {
+    private let trustChecker: @Sendable (Bool) -> Bool
+    private let settingsOpener: @MainActor () -> Void
+    private let authPromptWindowCounter: @MainActor () -> Int
+    private let pollInterval: Duration
+    private let promptFallbackDelay: Duration
+
+    private var pollTask: Task<Void, Never>?
+    private var promptFallbackTask: Task<Void, Never>?
+    private var notificationRefreshTask: Task<Void, Never>?
+    private var onGrantHandler: (@MainActor () -> Void)?
+    private var onChangeHandler: (@MainActor (Bool) -> Void)?
+    private var relay: AccessibilityNotificationRelay?
+
+    private nonisolated static let allApplicationsTargetOption: (key: String, value: String)? = {
+        let handle = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        guard let keySym = dlsym(handle, "kAXTrustedCheckOptionTargetBundleIdentifier"),
+              let valSym = dlsym(handle, "kAXTrustedCheckTargetAllApplications"),
+              let keyCF = keySym.assumingMemoryBound(to: Unmanaged<CFString>?.self).pointee?.takeUnretainedValue(),
+              let valCF = valSym.assumingMemoryBound(to: Unmanaged<CFString>?.self).pointee?.takeUnretainedValue() else {
+            return nil
+        }
+        return (keyCF as String, valCF as String)
+    }()
+
+    private static let accessibilitySettingsURLs: [URL] = [
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+    ].compactMap(URL.init(string:))
+
+    init(
+        trustChecker: @escaping @Sendable (_ prompt: Bool) -> Bool = PermissionMonitor.checkAccessibilityTrusted,
+        settingsOpener: @escaping @MainActor () -> Void = PermissionMonitor.openAccessibilitySettings,
+        authPromptWindowCounter: @escaping @MainActor () -> Int = PermissionMonitor.visibleAuthPromptWindowCount,
+        pollInterval: Duration = .milliseconds(750),
+        promptFallbackDelay: Duration = .milliseconds(300)
+    ) {
+        self.trustChecker = trustChecker
+        self.settingsOpener = settingsOpener
+        self.authPromptWindowCounter = authPromptWindowCounter
+        self.pollInterval = pollInterval
+        self.promptFallbackDelay = promptFallbackDelay
         refresh()
     }
 
+    nonisolated static func checkAccessibilityTrusted(prompt: Bool = false) -> Bool {
+        var options: [CFString: Any] = [:]
+        if prompt {
+            options[kAXTrustedCheckOptionPrompt.takeUnretainedValue()] = true
+        }
+        if let target = allApplicationsTargetOption {
+            options[target.key as CFString] = target.value as CFString
+        }
+        if options.isEmpty {
+            return AXIsProcessTrusted()
+        }
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+
     func refresh() {
-        isAccessibilityGranted = AXIsProcessTrusted()
+        applyTrustState(trustChecker(false))
+    }
+
+    func observeChanges(_ handler: @escaping @MainActor (Bool) -> Void) {
+        onChangeHandler = handler
+        relay = AccessibilityNotificationRelay { [weak self] in
+            guard let self else { return }
+            self.notificationRefreshTask?.cancel()
+            self.notificationRefreshTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self else { return }
+                self.refresh()
+            }
+        }
     }
 
     func requestPrompt() {
-        let key = "AXTrustedCheckOptionPrompt" as CFString
-        let options = [key: true] as CFDictionary
-        isAccessibilityGranted = AXIsProcessTrustedWithOptions(options)
+        let beforePromptWindows = authPromptWindowCounter()
+        let granted = trustChecker(true)
+        applyTrustState(granted)
+        guard !isAccessibilityGranted else { return }
+
+        didRequestAccess = true
         startPollingUntilGranted()
+
+        promptFallbackTask?.cancel()
+        promptFallbackTask = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: self.promptFallbackDelay)
+            guard !Task.isCancelled, !self.isAccessibilityGranted else { return }
+            self.refresh()
+            guard !self.isAccessibilityGranted else { return }
+            if self.authPromptWindowCounter() <= beforePromptWindows {
+                self.settingsOpener()
+            }
+        }
     }
 
     func openSystemSettings() {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else {
-            return
-        }
-        NSWorkspace.shared.open(url)
+        refresh()
+        guard !isAccessibilityGranted else { return }
+        didRequestAccess = true
+        promptFallbackTask?.cancel()
+        promptFallbackTask = nil
+        settingsOpener()
         startPollingUntilGranted()
     }
 
     func startPollingUntilGranted(onGrant: (@MainActor () -> Void)? = nil) {
+        if let onGrant {
+            onGrantHandler = onGrant
+        }
+        let wasGranted = isAccessibilityGranted
         refresh()
-        guard !isAccessibilityGranted else {
-            onGrant?()
+        if isAccessibilityGranted {
+            if wasGranted, let onGrant {
+                onGrant()
+            }
             return
         }
-        pollTask?.cancel()
+        guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
                 guard let self else { return }
+                try? await Task.sleep(for: self.pollInterval)
+                guard !Task.isCancelled else { return }
                 self.refresh()
                 if self.isAccessibilityGranted {
-                    onGrant?()
                     return
                 }
             }
+        }
+    }
+
+    private func applyTrustState(_ granted: Bool) {
+        let previous = isAccessibilityGranted
+        isAccessibilityGranted = granted
+        if granted {
+            didRequestAccess = false
+            pollTask?.cancel()
+            pollTask = nil
+            promptFallbackTask?.cancel()
+            promptFallbackTask = nil
+        }
+        if granted != previous {
+            onChangeHandler?(granted)
+        }
+        if granted && !previous {
+            onGrantHandler?()
+        }
+    }
+
+    private static func openAccessibilitySettings() {
+        openSettingsURL(at: 0)
+    }
+
+    private static func openSettingsURL(at index: Int) {
+        guard index < accessibilitySettingsURLs.count else { return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.open(accessibilitySettingsURLs[index], configuration: config) { _, error in
+            guard error != nil else { return }
+            Task { @MainActor in
+                Self.openSettingsURL(at: index + 1)
+            }
+        }
+    }
+
+    private static func visibleAuthPromptWindowCount() -> Int {
+        let promptPIDs = Set(
+            NSRunningApplication
+                .runningApplications(withBundleIdentifier: "com.apple.accessibility.universalAccessAuthWarn")
+                .map(\.processIdentifier)
+        )
+        guard !promptPIDs.isEmpty else { return 0 }
+        guard let infoList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return 0
+        }
+        var count = 0
+        for info in infoList {
+            guard let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  promptPIDs.contains(ownerPID) else {
+                continue
+            }
+            let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
+            guard alpha > 0 else { continue }
+            if let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+               let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+               rect.width > 1, rect.height > 1 {
+                count += 1
+            }
+        }
+        return count
+    }
+}
+
+nonisolated private final class AccessibilityNotificationRelay: NSObject, @unchecked Sendable {
+    private let handler: @MainActor @Sendable () -> Void
+
+    init(handler: @escaping @MainActor @Sendable () -> Void) {
+        self.handler = handler
+        super.init()
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(handleNotification(_:)),
+            name: Notification.Name("com.apple.accessibility.api"),
+            object: nil,
+            suspensionBehavior: .deliverImmediately
+        )
+    }
+
+    deinit {
+        DistributedNotificationCenter.default().removeObserver(self)
+    }
+
+    @objc private func handleNotification(_ notification: Notification) {
+        let callback = handler
+        Task { @MainActor in
+            callback()
         }
     }
 }
