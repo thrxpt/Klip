@@ -23,7 +23,6 @@ struct AppModelLifecycleTests {
             var queuedOutcomes: [Result<Void, LiveEngineError>]
             var fallbackOutcome: Result<Void, LiveEngineError>
             var startAttempts: Int = 0
-            var stopCount: Int = 0
         }
 
         private let storage: OSAllocatedUnfairLock<State>
@@ -39,10 +38,6 @@ struct AppModelLifecycleTests {
 
         var startAttempts: Int {
             storage.withLock { $0.startAttempts }
-        }
-
-        var stopCount: Int {
-            storage.withLock { $0.stopCount }
         }
 
         func setOutcome(_ outcome: Result<Void, LiveEngineError>) {
@@ -61,10 +56,6 @@ struct AppModelLifecycleTests {
                 return state.fallbackOutcome
             }
         }
-
-        func recordStop() {
-            storage.withLock { $0.stopCount += 1 }
-        }
     }
 
     nonisolated private final class FakeLiveEngine: LiveEngineControlling, @unchecked Sendable {
@@ -76,11 +67,9 @@ struct AppModelLifecycleTests {
 
         init(tracker: FakeEngineTracker) {
             self.tracker = tracker
-            var captured: AsyncStream<SessionSideEffect>.Continuation!
-            self.sideEffects = AsyncStream { continuation in
-                captured = continuation
-            }
-            self.continuation = captured
+            let (stream, continuation) = AsyncStream<SessionSideEffect>.makeStream()
+            self.sideEffects = stream
+            self.continuation = continuation
         }
 
         func start() throws {
@@ -88,7 +77,6 @@ struct AppModelLifecycleTests {
         }
 
         func stop() {
-            tracker.recordStop()
             continuation.finish()
         }
 
@@ -104,13 +92,6 @@ struct AppModelLifecycleTests {
         ) {}
     }
 
-    private func makeIsolatedSettings() -> (store: SettingsStore, cleanup: () -> Void) {
-        let suiteName = "thrxpt.Klip.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        return (SettingsStore(defaults: defaults), { defaults.removePersistentDomain(forName: suiteName) })
-    }
-
     private func makeHarness(
         trusted: Bool,
         queuedOutcomes: [Result<Void, LiveEngineError>] = [],
@@ -120,7 +101,9 @@ struct AppModelLifecycleTests {
     ) -> (model: AppModel, trust: MockTrustState, tracker: FakeEngineTracker, cleanup: () -> Void) {
         let trust = MockTrustState(trusted: trusted)
         let tracker = FakeEngineTracker(queuedOutcomes: queuedOutcomes, fallbackOutcome: fallbackOutcome)
-        let (settings, cleanupSettings) = makeIsolatedSettings()
+        let suiteName = "thrxpt.Klip.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let settings = SettingsStore(defaults: defaults)
         let permissions = PermissionMonitor(
             trustChecker: { _ in trust.trusted },
             settingsOpener: {},
@@ -133,12 +116,11 @@ struct AppModelLifecycleTests {
             settings: settings,
             permissions: permissions,
             engineFactory: { _, _, _, _, _ in FakeLiveEngine(tracker: tracker) },
-            engineStartRetryDelays: retryDelays,
-            runInTests: true
+            engineStartRetryDelays: retryDelays
         )
         let cleanup: () -> Void = {
             model.stopEngine()
-            cleanupSettings()
+            defaults.removePersistentDomain(forName: suiteName)
         }
         return (model, trust, tracker, cleanup)
     }
@@ -157,16 +139,13 @@ struct AppModelLifecycleTests {
         return true
     }
 
-    @Test func transientEventTapFailureAfterFirstGrantRetriesAutomaticallyToRunning() async {
+    @Test func transientEventTapFailureAfterFirstGrantRetriesToRunning() async {
         let harness = makeHarness(
             trusted: false,
             queuedOutcomes: [
                 .failure(.eventTapCreationFailed),
                 .failure(.eventTapCreationFailed),
-            ],
-            fallbackOutcome: .success(()),
-            pollInterval: .milliseconds(15),
-            retryDelays: [.milliseconds(15), .milliseconds(15), .milliseconds(15)]
+            ]
         )
         defer { harness.cleanup() }
 
@@ -182,7 +161,7 @@ struct AppModelLifecycleTests {
         #expect(harness.tracker.startAttempts == 3)
     }
 
-    @Test func failedStartupIsNotClobberedToStartingByPassiveRefreshesOrMenuBarOpen() {
+    @Test func failedStartupSurvivesPassiveRefreshAndMenuBarOpen() {
         let harness = makeHarness(
             trusted: true,
             fallbackOutcome: .failure(.eventTapCreationFailed),
@@ -202,7 +181,7 @@ struct AppModelLifecycleTests {
         #expect(harness.model.status == expectedFailure)
     }
 
-    @Test func firstGrantDoesNotInvokeStartEngineTwiceBackToBack() {
+    @Test func firstGrantStartsEngineOnce() {
         let harness = makeHarness(
             trusted: false,
             fallbackOutcome: .failure(.eventTapCreationFailed),
@@ -216,7 +195,7 @@ struct AppModelLifecycleTests {
         #expect(harness.tracker.startAttempts == 1)
     }
 
-    @Test func revokingPermissionDuringStartupRetryCancelsRetryAndResumesPolling() async {
+    @Test func permissionRevocationCancelsStartupRetryAndResumesPolling() async {
         let harness = makeHarness(
             trusted: false,
             fallbackOutcome: .failure(.eventTapCreationFailed),
