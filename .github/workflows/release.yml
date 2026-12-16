@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 1.0.0)'
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select Xcode
+        run: ./scripts/select-xcode.sh
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            VERSION="${INPUT_VERSION#v}"
+            TAG="v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          fi
+
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: invalid version '${VERSION}' from ref/input" >&2
+            exit 1
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build, test, and package DMG
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          ./scripts/release.sh "$VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --output-dir build/release
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
+        run: |
+          SHA256="$(awk '{print $1}' build/release/SHA256SUMS.txt)"
+          DMG_FILE="build/release/Klip-${VERSION}.dmg"
+
+          cat <<'NOTES' > build/release/RELEASE_NOTES.md
+          ## Installation
+
+          ### Homebrew Cask
+          ```bash
+          brew install --cask thrxpt/tap/klip
+          ```
+          Because this build is ad-hoc signed (no Apple Developer ID yet), clear the quarantine attribute before first launch:
+          ```bash
+          xattr -dr com.apple.quarantine /Applications/Klip.app
+          ```
+
+          ### Manual DMG
+          1. Download `Klip-__VERSION__.dmg` and drag `Klip.app` into `/Applications`.
+          2. Because this build is ad-hoc signed (no Apple Developer ID yet), clear the quarantine attribute before opening:
+          ```bash
+          xattr -dr com.apple.quarantine /Applications/Klip.app
+          ```
+          3. When upgrading an ad-hoc build, remove and re-add **Klip** in **System Settings -> Privacy & Security -> Accessibility**.
+
+          **SHA256:** `__SHA256__`
+          NOTES
+
+          VERSION="$VERSION" SHA256="$SHA256" python3 - <<'PY'
+          import os
+          path = "build/release/RELEASE_NOTES.md"
+          with open(path, "r", encoding="utf-8") as fh:
+              text = fh.read()
+          text = text.replace("__VERSION__", os.environ["VERSION"]).replace("__SHA256__", os.environ["SHA256"])
+          with open(path, "w", encoding="utf-8") as fh:
+              fh.write(text)
+          PY
+
+          GENERATED_NOTES="$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq '.body' 2>/dev/null || true)"
+          if [[ -n "$GENERATED_NOTES" ]]; then
+            {
+              printf '\n---\n\n'
+              printf '%s\n' "$GENERATED_NOTES"
+            } >> build/release/RELEASE_NOTES.md
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG_FILE" build/release/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" \
+              --title "Klip ${TAG}" \
+              --notes-file build/release/RELEASE_NOTES.md \
+              --prerelease="$IS_PRERELEASE"
+          else
+            gh release create "$TAG" \
+              "$DMG_FILE" \
+              build/release/SHA256SUMS.txt \
+              --target "$GITHUB_SHA" \
+              --title "Klip ${TAG}" \
+              --notes-file build/release/RELEASE_NOTES.md \
+              --prerelease="$IS_PRERELEASE"
+          fi
+
+      - name: Update Homebrew tap
+        if: steps.version.outputs.is_prerelease != 'true'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN secret is not set; skipping thrxpt/homebrew-tap update."
+            exit 0
+          fi
+
+          SHA256="$(awk '{print $1}' build/release/SHA256SUMS.txt)"
+          TAP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TAP_DIR"' EXIT
+
+          AUTH_HEADER="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+            clone --depth 1 "https://github.com/thrxpt/homebrew-tap.git" "$TAP_DIR"
+
+          VERSION="$VERSION" SHA256="$SHA256" ruby -e '
+            path = ARGV.fetch(0)
+            content = File.read(path)
+            version_ok = content.sub!(/^(\s*version\s+).*$/, "\\1\"#{ENV.fetch("VERSION")}\"")
+            sha_ok = content.sub!(/^(\s*sha256\s+).*$/, "\\1\"#{ENV.fetch("SHA256")}\"")
+            abort("Failed to update version in #{path}") unless version_ok
+            abort("Failed to update sha256 in #{path}") unless sha_ok
+            File.write(path, content)
+          ' "$TAP_DIR/Casks/klip.rb"
+
+          ruby -c "$TAP_DIR/Casks/klip.rb"
+
+          if git -C "$TAP_DIR" diff --quiet Casks/klip.rb; then
+            echo "Homebrew cask is already up to date."
+            exit 0
+          fi
+
+          git -C "$TAP_DIR" config user.name "github-actions[bot]"
+          git -C "$TAP_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$TAP_DIR" add Casks/klip.rb
+          git -C "$TAP_DIR" commit -m "chore(klip): update to ${VERSION}"
+          git -C "$TAP_DIR" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+            push origin HEAD:main

@@ -1,0 +1,67 @@
+name: Compatibility CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select Xcode
+        run: ./scripts/select-xcode.sh
+
+      - name: Build, test, and package DMG
+        run: |
+          ./scripts/release.sh 0.0.0 \
+            --build-number "${{ github.run_number }}" \
+            --output-dir build/ci
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: klip-ci-dmg
+          path: |
+            build/ci/Klip-0.0.0.dmg
+            build/ci/SHA256SUMS.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  runtime-smoke-test:
+    needs: build-and-test
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - macos-15
+          - macos-15-intel
+          - macos-26
+          - macos-26-intel
+          - xcode-27
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download DMG artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: klip-ci-dmg
+          path: build/ci
+
+      - name: Smoke test DMG on runner OS
+        run: ./scripts/smoke-test-dmg.sh build/ci/Klip-0.0.0.dmg

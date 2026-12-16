@@ -8,24 +8,31 @@ struct SystemLexiconTests {
         LayoutDetector(lexicon: DictionaryServicesLexicon.shared, segmenter: NLWordSegmenter())
     }
 
-    @Test func realLexiconPositiveAutoFixes() {
-        let det = realDetector
-
-        let positives: [(input: String, expected: String)] = [
-            ("l;ylfu", "สวัสดี"),
+    @Test func realLexiconEnglishPositiveAutoFixes() {
+        assertPositiveAutoFixes([
             ("แนพพำแะ", "correct"),
             ("\"นพสก", "World"),
-            ("8iy[", "ครับ"),
-            ("g-hk.0", "เข้าใจ"),
             ("้ำสสน", "hello"),
             ("้ำสสน+", "hello!"),
+            ("พำฟแะ", "react"),
+        ])
+    }
+
+    @Test(.enabled(if: DictionaryServicesLexicon.shared.isThaiDictionaryAvailable, "Requires macOS Thai dictionary (พจนานุกรมภาษาไทย)"))
+    func realLexiconThaiPositiveAutoFixes() {
+        assertPositiveAutoFixes([
+            ("l;ylfu", "สวัสดี"),
+            ("8iy[", "ครับ"),
+            ("g-hk.0", "เข้าใจ"),
             ("gs,nvodyo", "เหมือนกัน"),
             ("wfh", "ได้"),
             ("df", "กด"),
-            ("พำฟแะ", "react"),
             ("wx", "ไป"),
-        ]
+        ])
+    }
 
+    private func assertPositiveAutoFixes(_ positives: [(input: String, expected: String)]) {
+        let det = realDetector
         for item in positives {
             let verdict = det.evaluateText(item.input, pair: .kedmanee)
             #expect(
@@ -36,18 +43,25 @@ struct SystemLexiconTests {
         }
     }
 
-    @Test func realLexiconZeroFalsePositives() {
-        let det = realDetector
-
-        let keepOriginal = [
+    @Test func realLexiconEnglishZeroFalsePositives() {
+        assertZeroFalsePositives([
             "ok", "me", "if", "so", "cd",
-            "ทำ", "นา", "กินข้าว", "เจอกัน", "มั้ย", "เนอะ",
-            "สวัสดี", "ขอบคุณ", "น้ำ",
             "JSON", "WFH", "foo_bar", "https://apple.com", "user@test.com",
             "5555", "แอปKlip", "don't", "e-mail",
             "fixes", "apps", "users", "corrected", "running",
-        ]
+        ])
+    }
 
+    @Test(.enabled(if: DictionaryServicesLexicon.shared.isThaiDictionaryAvailable, "Requires macOS Thai dictionary (พจนานุกรมภาษาไทย)"))
+    func realLexiconThaiZeroFalsePositives() {
+        assertZeroFalsePositives([
+            "ทำ", "นา", "กินข้าว", "เจอกัน", "มั้ย", "เนอะ",
+            "สวัสดี", "ขอบคุณ", "น้ำ",
+        ])
+    }
+
+    private func assertZeroFalsePositives(_ keepOriginal: [String]) {
+        let det = realDetector
         for input in keepOriginal {
             let verdict = det.evaluateText(input, pair: .kedmanee)
             #expect(
@@ -122,21 +136,29 @@ struct SystemLexiconTests {
         #expect(migrated.value.automation(for: "com.custom.App") == .manualOnly)
     }
 
-    @Test func realLexiconInstantMidWordKeyByKeyPositives() {
-        let det = realDetector
-
-        let cases: [(input: String, layout: LayoutID, expected: String)] = [
-            ("l;ylfu", .latinQWERTY, "สวัสดี"),
+    @Test func realLexiconEnglishInstantMidWordKeyByKeyPositives() {
+        assertInstantMidWordPositives([
             ("แนพพำแะ", .thaiKedmanee, "correct"),
             ("้ำสสน", .thaiKedmanee, "hello"),
             ("ไนพสก", .thaiKedmanee, "world"),
             ("\"นพสก", .thaiKedmanee, "World"),
+            ("พำฟแะ", .thaiKedmanee, "react"),
+        ])
+    }
+
+    @Test(.enabled(if: DictionaryServicesLexicon.shared.isThaiDictionaryAvailable, "Requires macOS Thai dictionary (พจนานุกรมภาษาไทย)"))
+    func realLexiconThaiInstantMidWordKeyByKeyPositives() {
+        assertInstantMidWordPositives([
+            ("l;ylfu", .latinQWERTY, "สวัสดี"),
             ("8iy[", .latinQWERTY, "ครับ"),
             ("g-hk.0", .latinQWERTY, "เข้าใจ"),
             ("w,j", .latinQWERTY, "ไม่"),
             ("c]h;", .latinQWERTY, "แล้ว"),
-            ("พำฟแะ", .thaiKedmanee, "react"),
-        ]
+        ])
+    }
+
+    private func assertInstantMidWordPositives(_ cases: [(input: String, layout: LayoutID, expected: String)]) {
+        let det = realDetector
 
         for item in cases {
             var session = TypingSession(detector: det, settings: .default)
