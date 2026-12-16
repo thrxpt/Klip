@@ -71,6 +71,15 @@ HOST_ARCH="$(uname -m)"
 lipo "$APP_BIN" -verify_arch "$HOST_ARCH"
 lipo "$APP_BIN" -verify_arch arm64
 lipo "$APP_BIN" -verify_arch x86_64
+
+SPARKLE_FW="$APP_PATH/Contents/Frameworks/Sparkle.framework"
+if [[ ! -d "$SPARKLE_FW" ]]; then
+  echo "Error: Sparkle.framework not found inside $APP_PATH/Contents/Frameworks" >&2
+  exit 1
+fi
+lipo "$SPARKLE_FW/Versions/B/Sparkle" -verify_arch arm64
+lipo "$SPARKLE_FW/Versions/B/Sparkle" -verify_arch x86_64
+
 codesign --verify --deep --strict "$APP_PATH"
 
 BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "$APP_PATH/Contents/Info.plist")"
@@ -82,6 +91,12 @@ fi
 MIN_OS="$(plutil -extract LSMinimumSystemVersion raw "$APP_PATH/Contents/Info.plist")"
 if [[ "$MIN_OS" != "14.0" ]]; then
   echo "Error: expected LSMinimumSystemVersion=14.0, got '$MIN_OS'" >&2
+  exit 1
+fi
+
+FEED_URL="$(plutil -extract SUFeedURL raw "$APP_PATH/Contents/Info.plist" 2>/dev/null || true)"
+if [[ "$FEED_URL" != https://* ]]; then
+  echo "Error: expected SUFeedURL starting with https://, got '$FEED_URL'" >&2
   exit 1
 fi
 

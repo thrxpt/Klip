@@ -115,6 +115,7 @@ ARCHIVE_SIGN_ARGS=(
   CODE_SIGN_IDENTITY="-"
   CODE_SIGNING_REQUIRED=NO
   DEVELOPMENT_TEAM=""
+  ENABLE_HARDENED_RUNTIME=NO
 )
 
 if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
@@ -149,6 +150,29 @@ ditto "$APP_SRC" "$STAGING_DIR/Klip.app"
 
 lipo "$STAGING_DIR/Klip.app/Contents/MacOS/Klip" -verify_arch arm64
 lipo "$STAGING_DIR/Klip.app/Contents/MacOS/Klip" -verify_arch x86_64
+
+SPARKLE_FW="$STAGING_DIR/Klip.app/Contents/Frameworks/Sparkle.framework"
+if [[ ! -d "$SPARKLE_FW" ]]; then
+  echo "Error: Sparkle.framework not embedded in Klip.app" >&2
+  exit 1
+fi
+lipo "$SPARKLE_FW/Versions/B/Sparkle" -verify_arch arm64
+lipo "$SPARKLE_FW/Versions/B/Sparkle" -verify_arch x86_64
+
+if [[ "$SIGNING_MODE" == "developer-id" ]]; then
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" \
+    "$SPARKLE_FW/Versions/B/XPCServices/Installer.xpc"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" \
+    "$SPARKLE_FW/Versions/B/XPCServices/Downloader.xpc"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" \
+    "$SPARKLE_FW/Versions/B/Autoupdate"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" \
+    "$SPARKLE_FW/Versions/B/Updater.app"
+  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" \
+    "$SPARKLE_FW"
+  codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$DEVELOPER_ID_APP" \
+    "$STAGING_DIR/Klip.app"
+fi
 
 codesign --verify --deep --strict "$STAGING_DIR/Klip.app"
 ln -s /Applications "$STAGING_DIR/Applications"

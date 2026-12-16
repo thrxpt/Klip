@@ -41,6 +41,7 @@ final class AppModel {
     let inputSources = InputSourceController()
     let frontmostApps = FrontmostAppObserver()
     let loginItem = LoginItemController()
+    let updater = UpdateChecker()
     let lexicon = DictionaryServicesLexicon.shared
     let segmenter = NLWordSegmenter()
 
@@ -80,6 +81,14 @@ final class AppModel {
         return status.symbolName
     }
 
+    var availableUpdate: AvailableUpdate? {
+        updater.availableUpdate
+    }
+
+    var hasAvailableUpdate: Bool {
+        updater.hasAvailableUpdate
+    }
+
     init(startServices: Bool = true) {
         self.settings = SettingsStore()
         self.launchAtLogin = loginItem.isEnabled
@@ -88,6 +97,7 @@ final class AppModel {
 
         settings.onChange = { [weak self] newSettings in
             self?.engine?.update(settings: newSettings)
+            self?.updater.setAutomaticChecksEnabled(newSettings.automaticallyCheckForUpdates)
             self?.refreshPassiveStatus()
         }
 
@@ -126,6 +136,7 @@ final class AppModel {
             self?.isThaiDictionaryAvailable = thaiReady
         }
 
+        updater.start(automaticallyChecksForUpdates: settings.value.automaticallyCheckForUpdates)
         bootEngineOrPollPermissions()
     }
 

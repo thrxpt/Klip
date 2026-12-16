@@ -20,6 +20,11 @@ struct SettingsView: View {
                 .tabItem {
                     Label("Apps", systemImage: "app.badge.checkmark")
                 }
+
+            AboutSettingsView(model: model)
+                .tabItem {
+                    Label("About", systemImage: "info.circle")
+                }
         }
         .frame(width: 520, height: 460)
         .background(SettingsWindowLifecycle())

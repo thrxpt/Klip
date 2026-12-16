@@ -326,6 +326,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
     var appRules: [AppRule] = AppRule.defaults
     var ignoreList: IgnoreList = IgnoreList()
     var customDictionary: CustomDictionary = CustomDictionary()
+    var automaticallyCheckForUpdates: Bool = true
 
     static let `default` = KlipSettings()
 
@@ -341,7 +342,8 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         convertHotkey: Hotkey = .defaultConvert,
         appRules: [AppRule] = AppRule.defaults,
         ignoreList: IgnoreList = IgnoreList(),
-        customDictionary: CustomDictionary = CustomDictionary()
+        customDictionary: CustomDictionary = CustomDictionary(),
+        automaticallyCheckForUpdates: Bool = true
     ) {
         self.schemaVersion = schemaVersion
         self.autoFixEnabled = autoFixEnabled
@@ -355,6 +357,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         self.appRules = appRules
         self.ignoreList = ignoreList
         self.customDictionary = customDictionary
+        self.automaticallyCheckForUpdates = automaticallyCheckForUpdates
     }
 
     init(from decoder: any Decoder) throws {
@@ -371,6 +374,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         self.appRules = try c.decodeIfPresent([AppRule].self, forKey: .appRules) ?? AppRule.defaults
         self.ignoreList = try c.decodeIfPresent(IgnoreList.self, forKey: .ignoreList) ?? IgnoreList()
         self.customDictionary = try c.decodeIfPresent(CustomDictionary.self, forKey: .customDictionary) ?? CustomDictionary()
+        self.automaticallyCheckForUpdates = try c.decodeIfPresent(Bool.self, forKey: .automaticallyCheckForUpdates) ?? true
     }
 
     func automation(for bundleID: String?) -> Automation {
