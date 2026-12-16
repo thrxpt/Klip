@@ -71,6 +71,8 @@ final class AppModel {
     private var engine: (any LiveEngineControlling)?
     private var effectsTask: Task<Void, Never>?
     private var delayedLayoutRefreshTask: Task<Void, Never>?
+    private var engineStartRetryTask: Task<Void, Never>?
+    private var engineStartGeneration: UInt64 = 0
 
     var isRunningUnderTests: Bool {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -166,9 +168,7 @@ final class AppModel {
             if granted {
                 self.startEngine()
             } else {
-                if self.engine != nil {
-                    self.stopEngine()
-                }
+                self.stopEngine()
                 self.bootEngineOrPollPermissions()
             }
         }
@@ -189,23 +189,45 @@ final class AppModel {
     }
 
     func bootEngineOrPollPermissions() {
+        let wasGranted = permissions.isAccessibilityGranted
         permissions.refresh()
         if permissions.isAccessibilityGranted {
-            startEngine()
-        } else {
-            status = .needsAccessibility
-            permissions.startPollingUntilGranted { [weak self] in
-                self?.startEngine()
+            if wasGranted && engine == nil && engineStartRetryTask == nil {
+                startEngine()
             }
+        } else {
+            cancelEngineStartRetry()
+            status = .needsAccessibility
+            permissions.startPollingUntilGranted()
         }
     }
 
     func startEngine() {
         guard engine == nil else {
+            cancelEngineStartRetry()
             refreshPassiveStatus()
             return
         }
         guard permissions.isAccessibilityGranted else {
+            cancelEngineStartRetry()
+            status = .needsAccessibility
+            return
+        }
+        guard engineStartRetryTask == nil else {
+            status = .starting
+            return
+        }
+        attemptEngineStart(retryIndex: 0)
+    }
+
+    private func attemptEngineStart(retryIndex: Int) {
+        guard engine == nil else {
+            cancelEngineStartRetry()
+            refreshPassiveStatus()
+            return
+        }
+        guard permissions.isAccessibilityGranted else {
+            cancelEngineStartRetry()
             status = .needsAccessibility
             return
         }
@@ -228,26 +250,54 @@ final class AppModel {
 
         do {
             try live.start()
+            cancelEngineStartRetry()
             self.engine = live
             refreshPassiveStatus()
             listenToEffects(from: live)
         } catch {
             self.engine = nil
-            status = .failed(error.localizedDescription)
+            permissions.refresh()
+            guard permissions.isAccessibilityGranted else {
+                cancelEngineStartRetry()
+                status = .needsAccessibility
+                permissions.startPollingUntilGranted()
+                return
+            }
+
+            if retryIndex < engineStartRetryDelays.count {
+                let delay = engineStartRetryDelays[retryIndex]
+                engineStartGeneration &+= 1
+                let generation = engineStartGeneration
+                status = .starting
+                engineStartRetryTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: delay)
+                    guard !Task.isCancelled, let self, self.engineStartGeneration == generation else { return }
+                    self.engineStartRetryTask = nil
+                    self.attemptEngineStart(retryIndex: retryIndex + 1)
+                }
+            } else {
+                cancelEngineStartRetry()
+                status = .failed(error.localizedDescription)
+            }
         }
+    }
+
+    private func cancelEngineStartRetry() {
+        engineStartGeneration &+= 1
+        engineStartRetryTask?.cancel()
+        engineStartRetryTask = nil
     }
 
     func refreshOnMenuBarOpen() {
         frontmostApps.refresh()
+        let wasGranted = permissions.isAccessibilityGranted
         permissions.refresh()
         if permissions.isAccessibilityGranted {
-            if engine == nil {
+            if wasGranted && engine == nil && engineStartRetryTask == nil {
                 startEngine()
             }
         } else {
-            if engine != nil {
-                stopEngine()
-            }
+            stopEngine()
             bootEngineOrPollPermissions()
         }
         refreshInputSourceFromSystem()
@@ -259,6 +309,7 @@ final class AppModel {
     }
 
     func stopEngine() {
+        cancelEngineStartRetry()
         delayedLayoutRefreshTask?.cancel()
         delayedLayoutRefreshTask = nil
         effectsTask?.cancel()
@@ -483,7 +534,13 @@ final class AppModel {
             return
         }
         guard engine != nil else {
-            status = .starting
+            if engineStartRetryTask != nil {
+                status = .starting
+            } else if case .failed = status {
+                return
+            } else {
+                startEngine()
+            }
             return
         }
         if let bundleID = frontmostApps.current?.bundleID,
