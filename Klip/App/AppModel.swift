@@ -105,6 +105,18 @@ final class AppModel {
             self.refreshPassiveStatus()
         }
 
+        permissions.observeChanges { [weak self] granted in
+            guard let self else { return }
+            if granted {
+                self.startEngine()
+            } else {
+                if self.engine != nil {
+                    self.stopEngine()
+                }
+                self.bootEngineOrPollPermissions()
+            }
+        }
+
         Task { [weak self] in
             let thaiReady = await Task.detached(priority: .utility) {
                 let lex = DictionaryServicesLexicon.shared
@@ -169,6 +181,16 @@ final class AppModel {
     func refreshOnMenuBarOpen() {
         frontmostApps.refresh()
         permissions.refresh()
+        if permissions.isAccessibilityGranted {
+            if engine == nil {
+                startEngine()
+            }
+        } else {
+            if engine != nil {
+                stopEngine()
+            }
+            bootEngineOrPollPermissions()
+        }
         refreshInputSourceFromSystem()
     }
 

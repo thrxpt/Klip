@@ -69,7 +69,7 @@ nonisolated final class LiveEngine: @unchecked Sendable {
     }
 
     func start() throws {
-        guard AXIsProcessTrusted() else {
+        guard PermissionMonitor.checkAccessibilityTrusted(prompt: false) else {
             throw LiveEngineError.accessibilityNotGranted
         }
 
