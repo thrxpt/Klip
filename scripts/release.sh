@@ -175,29 +175,16 @@ if [[ "$SIGNING_MODE" == "developer-id" ]]; then
 fi
 
 codesign --verify --deep --strict "$STAGING_DIR/Klip.app"
-ln -s /Applications "$STAGING_DIR/Applications"
 
 DMG_NAME="Klip-${VERSION}.dmg"
 DMG_PATH="$OUTPUT_DIR/$DMG_NAME"
 rm -f "$DMG_PATH"
 
 echo "==> Creating $DMG_PATH..."
-for attempt in 1 2 3; do
-  if hdiutil create \
-    -volname "Klip ${VERSION}" \
-    -srcfolder "$STAGING_DIR" \
-    -ov \
-    -format UDZO \
-    "$DMG_PATH"; then
-    break
-  fi
-  if [[ "$attempt" -eq 3 ]]; then
-    echo "Error: hdiutil create failed after 3 attempts" >&2
-    exit 1
-  fi
-  echo "Warning: hdiutil create failed (attempt ${attempt}/3); retrying in 2s..." >&2
-  sleep 2
-done
+"$ROOT_DIR/scripts/create-dmg.sh" \
+  --app "$STAGING_DIR/Klip.app" \
+  --output "$DMG_PATH" \
+  --version "$VERSION"
 
 if [[ "$SIGNING_MODE" == "developer-id" ]]; then
   codesign --force --timestamp --sign "$DEVELOPER_ID_APP" "$DMG_PATH"

@@ -60,6 +60,14 @@ if [[ ! -d "$MNT/Klip.app" ]]; then
   echo "Error: Klip.app not found inside $DMG_PATH" >&2
   exit 1
 fi
+if [[ ! -L "$MNT/Applications" || "$(readlink "$MNT/Applications")" != "/Applications" ]]; then
+  echo "Error: Applications symlink missing or invalid inside $DMG_PATH" >&2
+  exit 1
+fi
+if [[ ! -f "$MNT/.background/background.tiff" ]]; then
+  echo "Error: DMG background asset (.background/background.tiff) missing inside $DMG_PATH" >&2
+  exit 1
+fi
 
 APP_PATH="$WORK_DIR/Klip.app"
 APP_BIN="$APP_PATH/Contents/MacOS/Klip"
