@@ -24,6 +24,7 @@ struct KeyboardAndConverterTests {
         #expect(Set(kedmaneeScalars).count == 94)
     }
 
+    @MainActor
     @Test func layoutTablesMatchSystemUCKeyTranslate() throws {
         let targets: [(LayoutID, String)] = [
             (.latinQWERTY, "com.apple.keylayout.ABC"),
@@ -129,6 +130,7 @@ struct KeyboardAndConverterTests {
         #expect(back.text == "correct")
     }
 
+    @MainActor
     private func dumpSystemLayout(sourceID: String) throws -> [UInt16: (base: Unicode.Scalar?, shift: Unicode.Scalar?)] {
         let filter = [kTISPropertyInputSourceID as String: sourceID] as CFDictionary
         let rawList = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource]
