@@ -6,7 +6,9 @@
   <br>
 </h1>
 
-<h3 align="center">Fix Thai &amp; English text typed on the wrong keyboard layout</h3>
+<p align="center">
+  <strong>Fix Thai and English text typed on the wrong keyboard layout.</strong>
+</p>
 
 <p align="center">
   <a href="https://github.com/thrxpt/Klip/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/release/thrxpt/Klip.svg?size=sm&amp;mode=dark"><img alt="Latest release" src="https://shieldcn.dev/github/release/thrxpt/Klip.svg?size=sm&amp;mode=light"></picture></a>
@@ -15,34 +17,38 @@
   <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/license/thrxpt/Klip.svg?variant=ghost&amp;size=sm&amp;mode=dark"><img alt="MIT License" src="https://shieldcn.dev/github/license/thrxpt/Klip.svg?variant=ghost&amp;size=sm&amp;mode=light"></picture></a>
 </p>
 
-**Klip** is a native macOS menu bar utility that fixes Thai and English text typed on the wrong keyboard layout. For example, `l;ylfu` becomes `สวัสดี` and `แนพพำแะ` becomes `correct`.
+Type `l;ylfu` and get `สวัสดี`. Type `แนพพำแะ` and get `correct`.
 
-## Requirements
+Klip is a macOS menu bar app for Apple Silicon and Intel Macs. It checks words locally with macOS dictionaries, so your typing never leaves your Mac.
 
-- macOS 14.0 (Sonoma) or later
-- Apple Silicon or Intel Mac
+## Features
+
+- Fixes wrong-layout words as you type and switches your keyboard layout to match.
+- Converts the last word or selected text with `Shift+Delete` (`⇧⌫`), and switches back on a second press.
+- Undoes an automatic fix with `Delete` (`⌫`) and adds that word to your ignore list.
+- Pauses in password fields and skips URLs, emails, file paths, and code.
+- Supports **Thai Kedmanee** and **Thai Pattachote**, custom words, and per-app rules in **Settings**.
 
 ## Install
 
-### Homebrew
-
-Install Klip with Homebrew.
+Install with Homebrew:
 
 ```bash
 brew install --cask thrxpt/tap/klip
 ```
 
-### Manual DMG
+Or download the DMG from [GitHub Releases](https://github.com/thrxpt/Klip/releases) and drag `Klip.app` into `/Applications`.
 
-1. Download `Klip-<version>.dmg` from [GitHub Releases](https://github.com/thrxpt/Klip/releases).
-2. Open the disk image and drag `Klip.app` into `/Applications`.
-
-### First launch and upgrades
-
-Current release builds use an ad-hoc signature without an Apple Developer ID certificate. Clear the quarantine attribute before opening Klip for the first time.
+Release builds are ad-hoc signed, so clear quarantine once before you open Klip:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Klip.app
 ```
 
-When upgrading between ad-hoc signed builds, remove and re-add **Klip** in **System Settings -> Privacy & Security -> Accessibility**.
+On first launch, click **Grant Access** in the menu bar popover. Open **System Settings**, go to **Privacy & Security**, and enable **Klip** under **Accessibility**.
+
+After you upgrade between ad-hoc builds, remove and re-add **Klip** in **Accessibility**.
+
+## License
+
+[MIT](LICENSE)
