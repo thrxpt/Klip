@@ -114,14 +114,25 @@ final class PermissionMonitor {
         self.settingsOpener = settingsOpener
         self.authPromptWindowCounter = authPromptWindowCounter
         self.defaults = defaults
-        self.currentCodeIdentity = codeIdentityProvider()
-        self.lastGrantedCodeIdentity = defaults?.string(forKey: Self.lastGrantedIdentityKey)
+        if let defaults {
+            self.currentCodeIdentity = codeIdentityProvider()
+            self.lastGrantedCodeIdentity = defaults.string(forKey: Self.lastGrantedIdentityKey)
+        } else {
+            self.currentCodeIdentity = nil
+            self.lastGrantedCodeIdentity = nil
+        }
         self.pollInterval = pollInterval
         self.promptFallbackDelay = promptFallbackDelay
         refresh()
     }
 
+    private nonisolated static let cachedProcessCodeIdentity: String? = computeCurrentCodeIdentity()
+
     nonisolated static func currentCodeIdentity() -> String? {
+        cachedProcessCodeIdentity
+    }
+
+    private nonisolated static func computeCurrentCodeIdentity() -> String? {
         var selfCode: SecCode?
         guard SecCodeCopySelf([], &selfCode) == errSecSuccess, let selfCode else {
             return nil
