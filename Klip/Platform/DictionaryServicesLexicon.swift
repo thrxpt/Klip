@@ -1,4 +1,5 @@
 import CoreServices
+import Darwin
 import Foundation
 import NaturalLanguage
 import os
@@ -29,22 +30,50 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
             }
             values[key] = value
         }
+
+        mutating func clearThaiEntries() {
+            thaiDictAvailable = nil
+            order.removeAll { $0.script == .thai }
+            values = values.filter { $0.key.script != .thai }
+        }
     }
 
     static let shared = DictionaryServicesLexicon()
 
     private let cache: OSAllocatedUnfairLock<CacheState>
+    private let thaiExactLookup: @Sendable (String) -> Bool
+    private let systemCacheInvalidator: @Sendable () -> Void
 
-    init(capacity: Int = 4096) {
+    init(
+        capacity: Int = 4096,
+        thaiExactLookup: @escaping @Sendable (String) -> Bool = DictionaryServicesLexicon.defaultDCSExactThai,
+        systemCacheInvalidator: @escaping @Sendable () -> Void = DictionaryServicesLexicon.invalidateSystemDictionaryCache
+    ) {
         self.cache = OSAllocatedUnfairLock(initialState: CacheState(capacity: max(64, capacity)))
+        self.thaiExactLookup = thaiExactLookup
+        self.systemCacheInvalidator = systemCacheInvalidator
     }
 
     var isThaiDictionaryAvailable: Bool {
         if let cached = cache.withLock({ $0.thaiDictAvailable }) {
             return cached
         }
-        let available = dcsExactThai("สวัสดี")
+        let available = thaiExactLookup("สวัสดี")
         cache.withLock { $0.thaiDictAvailable = available }
+        return available
+    }
+
+    @discardableResult
+    func refreshThaiDictionaryAvailability() -> Bool {
+        systemCacheInvalidator()
+        let available = thaiExactLookup("สวัสดี")
+        cache.withLock { state in
+            let previous = state.thaiDictAvailable
+            if previous != available || !available {
+                state.clearThaiEntries()
+            }
+            state.thaiDictAvailable = available
+        }
         return available
     }
 
@@ -84,7 +113,7 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
             return cached
         }
 
-        let resolved = dcsExactThai(word)
+        let resolved = thaiExactLookup(word)
         cache.withLock { $0.set(resolved, for: key) }
         return resolved
     }
@@ -114,7 +143,7 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
     }
 
     private func lookupLatinWithFallbacks(_ word: String) -> Bool {
-        if dcsExactLatin(word) {
+        if Self.dcsExactLatin(word) {
             return true
         }
 
@@ -122,14 +151,14 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
         tagger.string = word
         let (lemmaTag, _) = tagger.tag(at: word.startIndex, unit: .word, scheme: .lemma)
         if let lemma = lemmaTag?.rawValue, !lemma.isEmpty, lemma.caseInsensitiveCompare(word) != .orderedSame {
-            if SupplementalWords.commonEnglish.contains(lemma.lowercased()) || dcsExactLatin(lemma) {
+            if SupplementalWords.commonEnglish.contains(lemma.lowercased()) || Self.dcsExactLatin(lemma) {
                 return true
             }
         }
 
         let lower = word.lowercased()
         for root in latinInflectionCandidates(lower) where root.count >= 3 {
-            if SupplementalWords.commonEnglish.contains(root) || dcsExactLatin(root) {
+            if SupplementalWords.commonEnglish.contains(root) || Self.dcsExactLatin(root) {
                 return true
             }
         }
@@ -179,7 +208,19 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
         return candidates
     }
 
-    private func dcsExactThai(_ word: String) -> Bool {
+    private static let dcsInvalidateCacheSymbol: (@convention(c) () -> Void)? = {
+        let handle = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        guard let sym = dlsym(handle, "DCSInvalidateDictionaryCache") else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: (@convention(c) () -> Void).self)
+    }()
+
+    private static func invalidateSystemDictionaryCache() {
+        dcsInvalidateCacheSymbol?()
+    }
+
+    private static func defaultDCSExactThai(_ word: String) -> Bool {
         guard let definition = copyFullDCSDefinition(for: word) else { return false }
         // Reject bound Pali/Sanskrit root entries whose sole headword ends with '-' (e.g. "สก-").
         if definition.hasPrefix(word + "-") && !definition.hasPrefix(word + ",") {
@@ -188,7 +229,7 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
         return true
     }
 
-    private func dcsExactLatin(_ word: String) -> Bool {
+    private static func dcsExactLatin(_ word: String) -> Bool {
         guard let definition = copyFullDCSDefinition(for: word) else { return false }
         // DCS matches lowercase strings against ALL-CAPS abbreviations ("df" -> "DF abbreviation") and unrelated names ("lbj").
         let isLowercaseQuery = word == word.lowercased()
@@ -205,7 +246,7 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
         return true
     }
 
-    private func copyFullDCSDefinition(for word: String) -> String? {
+    private static func copyFullDCSDefinition(for word: String) -> String? {
         let cf = word as CFString
         let length = CFStringGetLength(cf)
         guard length > 0 else { return nil }

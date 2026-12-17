@@ -1,8 +1,38 @@
 import Foundation
+import os
 import Testing
 @testable import Klip
 
 struct SystemLexiconTests {
+    private final class MockThaiDictionaryState: Sendable {
+        struct Snapshot: Sendable {
+            var available: Bool = false
+            var invalidationCount: Int = 0
+            var lookupCalls: [String] = []
+        }
+
+        private let storage = OSAllocatedUnfairLock(initialState: Snapshot())
+
+        var available: Bool {
+            get { storage.withLock { $0.available } }
+            set { storage.withLock { $0.available = newValue } }
+        }
+
+        var invalidationCount: Int {
+            storage.withLock { $0.invalidationCount }
+        }
+
+        func invalidate() {
+            storage.withLock { $0.invalidationCount += 1 }
+        }
+
+        func lookup(_ word: String) -> Bool {
+            storage.withLock { state in
+                state.lookupCalls.append(word)
+                return state.available
+            }
+        }
+    }
 
     private var realDetector: LayoutDetector {
         LayoutDetector(lexicon: DictionaryServicesLexicon.shared, segmenter: NLWordSegmenter())
@@ -332,5 +362,38 @@ struct SystemLexiconTests {
 
         controller.refresh()
         #expect(controller.currentLayout == initial)
+    }
+
+    @Test func thaiDictionaryRefreshClearsStaleThaiCacheAndPreservesLatinCache() {
+        let state = MockThaiDictionaryState()
+        let lexicon = DictionaryServicesLexicon(
+            capacity: 64,
+            thaiExactLookup: { word in state.lookup(word) },
+            systemCacheInvalidator: { state.invalidate() }
+        )
+
+        #expect(!lexicon.isThaiDictionaryAvailable)
+        #expect(!lexicon.contains("สวัสดี", script: .thai))
+        #expect(!lexicon.contains("ขอบคุณ", script: .thai))
+        #expect(lexicon.contains("correct", script: .latin))
+
+        state.available = true
+        let refreshed = lexicon.refreshThaiDictionaryAvailability()
+
+        #expect(state.invalidationCount == 1)
+        #expect(refreshed)
+        #expect(lexicon.isThaiDictionaryAvailable)
+        #expect(lexicon.contains("สวัสดี", script: .thai))
+        #expect(lexicon.contains("ขอบคุณ", script: .thai))
+        #expect(lexicon.contains("correct", script: .latin))
+
+        state.available = false
+        let disabled = lexicon.refreshThaiDictionaryAvailability()
+
+        #expect(state.invalidationCount == 2)
+        #expect(!disabled)
+        #expect(!lexicon.isThaiDictionaryAvailable)
+        #expect(!lexicon.contains("สวัสดี", script: .thai))
+        #expect(lexicon.contains("correct", script: .latin))
     }
 }
