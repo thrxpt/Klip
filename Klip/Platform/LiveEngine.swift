@@ -149,8 +149,7 @@ nonisolated final class LiveEngine: LiveEngineControlling, @unchecked Sendable {
             continuation.finish()
             return
         }
-        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [weak self] in
-            guard let self else { return }
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) {
             self.cancelHoldTimer()
             self.heldKeys.removeAll()
             if let port = self.tapPort {

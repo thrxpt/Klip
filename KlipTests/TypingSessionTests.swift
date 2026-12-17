@@ -373,4 +373,50 @@ struct TypingSessionTests {
         }
         #expect(spaceSession.handle(.delimiter(.space), in: thCtx).disposition == .pass)
     }
+
+    @Test func longTokenOverMaxScalarsStaysSuppressedUntilDelimiter() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let enCtx = enContext()
+        let longURL = "https://example.com/" + String(repeating: "a", count: 46) + "l;ylfu"
+        #expect(longURL.unicodeScalars.count > 64)
+
+        for key in TypedKey.typing(longURL, on: .latinQWERTY) {
+            let resp = session.handle(.key(key), in: enCtx)
+            #expect(resp.disposition == .pass)
+        }
+        let spaceResp = session.handle(.delimiter(.space), in: enCtx)
+        #expect(spaceResp.disposition == .pass)
+
+        // Subsequent normal word after the delimiter still auto-fixes.
+        var didFixNextWord = false
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            let resp = session.handle(.key(key), in: enCtx)
+            if resp.disposition == .swallow {
+                didFixNextWord = true
+            }
+        }
+        #expect(didFixNextWord)
+    }
+
+    @Test func midWordLayoutSwitchStartsNewWordWithoutDroppingFirstKey() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let enCtx = enContext()
+        let thCtx = InputContext(automation: .auto, secureInput: false, activeLayout: .thaiKedmanee)
+
+        for key in TypedKey.typing("ab", on: .latinQWERTY) {
+            #expect(session.handle(.key(key), in: enCtx).disposition == .pass)
+        }
+
+        // Switch to Thai mid-word and type "แนพพำแะ" ("correct") without a delimiter.
+        var didFix = false
+        for key in TypedKey.typing("แนพพำแะ", on: .thaiKedmanee) {
+            let resp = session.handle(.key(key), in: thCtx)
+            if resp.disposition == .swallow {
+                #expect(resp.output.contains(.insertText("correct")))
+                didFix = true
+                break
+            }
+        }
+        #expect(didFix)
+    }
 }
