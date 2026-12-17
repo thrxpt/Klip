@@ -231,7 +231,7 @@ jobs:
               printf '\n---\n\n'
               printf '%s\n' "$GENERATED_NOTES"
             } >> build/release/RELEASE_NOTES.md
-            printf '%s\n' "$GENERATED_NOTES" | python3 - <<'PY' > build/release/SPARKLE_NOTES.md
+            printf '%s\n' "$GENERATED_NOTES" | python3 -c '
           import re
           import sys
 
@@ -247,7 +247,7 @@ jobs:
               text,
           )
           sys.stdout.write(text)
-          PY
+          ' > build/release/SPARKLE_NOTES.md
           else
             printf 'Klip %s release.\n' "$TAG" > build/release/SPARKLE_NOTES.md
           fi
