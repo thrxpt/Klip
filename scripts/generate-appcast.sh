@@ -91,9 +91,15 @@ if [[ ! -f "$DMG_PATH" ]]; then
   exit 1
 fi
 
-if [[ -n "$NOTES_FILE" && ! -f "$NOTES_FILE" ]]; then
-  echo "Error: notes file not found at $NOTES_FILE" >&2
-  exit 1
+if [[ -n "$NOTES_FILE" ]]; then
+  if [[ ! -f "$NOTES_FILE" ]]; then
+    echo "Error: notes file not found at $NOTES_FILE" >&2
+    exit 1
+  fi
+  if [[ ! -s "$NOTES_FILE" ]]; then
+    echo "Error: notes file is empty at $NOTES_FILE" >&2
+    exit 1
+  fi
 fi
 
 PACKAGE_RESOLVED="$ROOT_DIR/Klip.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
@@ -214,6 +220,25 @@ fi
 if ! grep -q "$DMG_BASENAME" "$OUTPUT_ABS"; then
   echo "Error: generated appcast does not reference $DMG_BASENAME" >&2
   exit 1
+fi
+if [[ "$HAS_NOTES" -eq 1 ]]; then
+  python3 - "$OUTPUT_ABS" "$DMG_BASENAME" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+appcast_path, dmg_name = sys.argv[1], sys.argv[2]
+root = ET.parse(appcast_path).getroot()
+for item in root.findall("./channel/item"):
+    enclosure = item.find("enclosure")
+    if enclosure is not None and dmg_name in enclosure.attrib.get("url", ""):
+        desc = item.find("description")
+        if desc is not None and (desc.text or "").strip():
+            sys.exit(0)
+        print(f"Error: generated appcast item for {dmg_name} is missing non-empty <description> release notes", file=sys.stderr)
+        sys.exit(1)
+print(f"Error: generated appcast item for {dmg_name} not found", file=sys.stderr)
+sys.exit(1)
+PY
 fi
 
 echo "==> Sparkle appcast ready: $OUTPUT_ABS"
