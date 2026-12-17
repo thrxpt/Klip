@@ -269,7 +269,7 @@ nonisolated struct TypingSession: Sendable {
            settings.instantAutoFix,
            !suppressed,
            word.integrity == .exact,
-           word.strokes.count >= 3 {
+           word.strokes.count >= 2 {
             let verdict = detector.evaluateMidWord(
                 word,
                 pair: settings.layoutPair,

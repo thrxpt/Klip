@@ -233,8 +233,9 @@ nonisolated struct LayoutDetector: Sendable {
     }
 
     /// Evaluates an in-progress word before a delimiter arrives.
-    /// Triggers only when the typed prefix cannot finish as a valid source word (len >= 3)
-    /// or reaches >= 5 keys forming a complete dictionary word on the opposite layout.
+    /// Triggers when the typed prefix cannot finish as a valid source word (len >= 3, or len == 2 for
+    /// unambiguous Latin-to-Thai common short words) or reaches >= 5 keys forming a complete dictionary word
+    /// on the opposite layout.
     func evaluateMidWord(
         _ word: TypedWord,
         pair: LayoutPair,
@@ -251,7 +252,7 @@ nonisolated struct LayoutDetector: Sendable {
         let effectiveLexicon = OverlayLexicon(custom: customDictionary, base: lexicon)
 
         let decision: Decision
-        if word.strokes.count < 3 {
+        if word.strokes.count < 2 {
             decision = .keep(.tooShort)
         } else if ignore.contains(typedText) || ignore.contains(candidateText) {
             decision = .keep(.ignored)
@@ -275,15 +276,40 @@ nonisolated struct LayoutDetector: Sendable {
                 typedText.unicodeScalars.allSatisfy(ScriptProfile.isLatinLetter) &&
                 !effectiveLexicon.hasLatinPrefix(typedText)
 
-            switch (prefixStructure, candidate.lexical) {
-            case (.violation, .word), (.violation, .compound):
-                decision = .fix(confidence: .high)
-            case (.valid, .word) where word.strokes.count >= 5 || impossibleLatinPrefix:
-                decision = .fix(confidence: .medium)
-            case (.valid, .compound(let parts)) where impossibleLatinPrefix && word.strokes.count >= 4 && isStrongMidWordThaiCompound(parts):
-                decision = .fix(confidence: .medium)
-            default:
-                decision = .keep(.candidateUnknown)
+            if word.strokes.count == 2 {
+                let candidateCore = DecisionPolicy.candidateCore(candidate.text, script: targetLayout.script)
+                let isEligibleTwoCharThai = word.layout.script == .latin &&
+                    targetLayout.script == .thai &&
+                    candidate.lexical == .word &&
+                    !typedText.hasPrefix(".") &&
+                    !typedText.hasPrefix("-") &&
+                    (SupplementalWords.commonShortWords.contains(candidateCore) ||
+                     customDictionary.contains(candidateCore, script: .thai) ||
+                     customDictionary.contains(candidate.text, script: .thai))
+
+                if isEligibleTwoCharThai {
+                    switch prefixStructure {
+                    case .violation:
+                        decision = .fix(confidence: .high)
+                    case .valid where impossibleLatinPrefix:
+                        decision = .fix(confidence: .medium)
+                    default:
+                        decision = .keep(.tooShort)
+                    }
+                } else {
+                    decision = .keep(.tooShort)
+                }
+            } else {
+                switch (prefixStructure, candidate.lexical) {
+                case (.violation, .word), (.violation, .compound):
+                    decision = .fix(confidence: .high)
+                case (.valid, .word) where word.strokes.count >= 5 || impossibleLatinPrefix:
+                    decision = .fix(confidence: .medium)
+                case (.valid, .compound(let parts)) where impossibleLatinPrefix && word.strokes.count >= 4 && isStrongMidWordThaiCompound(parts):
+                    decision = .fix(confidence: .medium)
+                default:
+                    decision = .keep(.candidateUnknown)
+                }
             }
         }
 
