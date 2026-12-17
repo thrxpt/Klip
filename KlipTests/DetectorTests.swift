@@ -146,28 +146,37 @@ struct DetectorTests {
         }
     }
 
-    @Test func midWordImpossibleLatinPrefixConvertsThreeCharAndCompoundThai() {
+    @Test func midWordImpossibleLatinPrefixConvertsShortAndCompoundThai() {
         let lex = SetLexicon(
-            thai: ["ได้", "กิน", "เรา", "กัน", "ไป", "นะ", "ฟิน"],
-            latin: ["about", "sound", "write", "depend"],
+            thai: ["ได้", "กิน", "เรา", "กัน", "ไป", "นะ", "ฟิน", "กด", "มา", "ดู", "ดี", "หา", "ขอ", "ใน", "ดร"],
+            latin: ["about", "sound", "write", "depend", "full", "skip", "other"],
             strictLatinPrefixes: true
         )
         let det = LayoutDetector(lexicon: lex, segmenter: NLWordSegmenter())
 
-        for input in ["wfh", "dbo", "gik", "wxot", "wxdyo"] {
+        for input in ["wx", "df", "wfh", "dbo", "gik", "wxot", "wxdyo"] {
             let word = TypedWord(typing: input, on: .latinQWERTY)!
             #expect(det.evaluateMidWord(word, pair: .kedmanee).decision == .fix(confidence: .medium), "Expected medium fix for \(input)")
         }
 
-        for prefix in ["wx", "abo"] {
+        for input in [",k", "f^"] {
+            let word = TypedWord(typing: input, on: .latinQWERTY)!
+            #expect(det.evaluateMidWord(word, pair: .kedmanee).decision == .fix(confidence: .high), "Expected high fix for \(input)")
+        }
+
+        for prefix in ["fu", "sk", "ot", "abo", "-v", ".o", "fi"] {
             let word = TypedWord(typing: prefix, on: .latinQWERTY)!
-            #expect(!det.evaluateMidWord(word, pair: .kedmanee).decision.shouldFix, "Must wait on valid prefix \(prefix)")
+            #expect(!det.evaluateMidWord(word, pair: .kedmanee).decision.shouldFix, "Must wait on prefix \(prefix)")
         }
 
         var custom = CustomDictionary()
         _ = custom.add("wfhdev")
         let protectedWord = TypedWord(typing: "wfh", on: .latinQWERTY)!
         #expect(!det.evaluateMidWord(protectedWord, pair: .kedmanee, customDictionary: custom).decision.shouldFix)
+
+        _ = custom.add("ดร")
+        let customTwoChar = TypedWord(typing: "fi", on: .latinQWERTY)!
+        #expect(det.evaluateMidWord(customTwoChar, pair: .kedmanee, customDictionary: custom).decision == .fix(confidence: .medium))
     }
 
     @Test func customDictionaryValidationAndIndexBehavior() throws {
