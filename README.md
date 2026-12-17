@@ -39,7 +39,7 @@ brew install --cask thrxpt/tap/klip
 
 Or download the DMG from [GitHub Releases](https://github.com/thrxpt/Klip/releases) and drag `Klip.app` into `/Applications`.
 
-Release builds are ad-hoc signed, so clear quarantine once before you open Klip:
+Release builds are not notarized with an Apple Developer ID, so clear quarantine once before you open Klip:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Klip.app
@@ -47,7 +47,7 @@ xattr -dr com.apple.quarantine /Applications/Klip.app
 
 On first launch, click **Grant Access** in the menu bar popover. Open **System Settings**, go to **Privacy & Security**, and enable **Klip** under **Accessibility**.
 
-After you upgrade between ad-hoc builds, remove and re-add **Klip** in **Accessibility**.
+If you are migrating once from an older ad-hoc build, remove and re-add **Klip** in **Accessibility**. Self-signed releases keep your Accessibility permission across future updates.
 
 ## License
 
