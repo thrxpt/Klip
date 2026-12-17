@@ -316,7 +316,7 @@ nonisolated enum LatinOrthography {
         return String(String.UnicodeScalarView(scalars))
     }
 
-    static func isProtected(_ text: String) -> String? {
+    static func isProtected(_ text: String, lexicon: (any Lexicon)? = nil) -> String? {
         if ScriptProfile(text).hasMixedLetters {
             return "mixed Thai and Latin letters"
         }
@@ -364,18 +364,94 @@ nonisolated enum LatinOrthography {
         }
 
         // camelCase or brand capitalization (myVar, iPhone, macOS, SwiftUI).
-        if scalars.allSatisfy(ScriptProfile.isLatinLetter), scalars.count >= 3 {
-            var sawLower = false
-            for scalar in scalars {
-                if (0x61...0x7A).contains(scalar.value) {
-                    sawLower = true
-                } else if sawLower && (0x41...0x5A).contains(scalar.value) {
-                    return "camelCase identifier"
-                }
-            }
+        if scalars.allSatisfy(ScriptProfile.isLatinLetter), scalars.count >= 3,
+           isProtectedCamelCase(scalars, lexicon: lexicon) {
+            return "camelCase identifier"
         }
 
         return nil
+    }
+
+    private static func isProtectedCamelCase(_ scalars: [Unicode.Scalar], lexicon: (any Lexicon)?) -> Bool {
+        var sawLower = false
+        var hasCamelBoundary = false
+        for scalar in scalars {
+            if (0x61...0x7A).contains(scalar.value) {
+                sawLower = true
+            } else if sawLower && (0x41...0x5A).contains(scalar.value) {
+                hasCamelBoundary = true
+                break
+            }
+        }
+        guard hasCamelBoundary else { return false }
+        guard let lexicon else { return true }
+
+        let full = String(String.UnicodeScalarView(scalars))
+        if lexicon.contains(full, script: .latin) {
+            return true
+        }
+
+        let segments = camelCaseSegments(of: scalars)
+        guard segments.count >= 2 else { return false }
+
+        let first = segments[0]
+        let firstLower = first.lowercased()
+        let isBrandSinglePrefix = first.unicodeScalars.count == 1 && (firstLower == "i" || firstLower == "e")
+        if !isBrandSinglePrefix {
+            let isAllowedTwoChar = first.unicodeScalars.count == 2 &&
+                (SupplementalWords.commonShortWords.contains(firstLower) ||
+                 SupplementalWords.commonEnglish.contains(firstLower))
+            guard (first.unicodeScalars.count >= 3 || isAllowedTwoChar),
+                  lexicon.contains(first, script: .latin) else {
+                return false
+            }
+        }
+
+        for (offset, segment) in segments.dropFirst().enumerated() {
+            let isLast = offset == segments.count - 2
+            let segScalars = Array(segment.unicodeScalars)
+            let allUpper = segScalars.allSatisfy { (0x41...0x5A).contains($0.value) }
+            if allUpper {
+                if segScalars.count >= 2 {
+                    continue
+                }
+                if isLast && !isBrandSinglePrefix {
+                    continue
+                }
+                return false
+            }
+            if isBrandSinglePrefix && offset == 0 && !isLast && segScalars.count < 3 {
+                return false
+            }
+            if lexicon.contains(segment, script: .latin) {
+                continue
+            }
+            if isLast && lexicon.hasLatinPrefix(segment) {
+                continue
+            }
+            return false
+        }
+        return true
+    }
+
+    private static func camelCaseSegments(of scalars: [Unicode.Scalar]) -> [String] {
+        var segments: [String] = []
+        var start = 0
+        for index in 1..<scalars.count {
+            let prev = scalars[index - 1]
+            let curr = scalars[index]
+            let prevIsLower = (0x61...0x7A).contains(prev.value)
+            let currIsUpper = (0x41...0x5A).contains(curr.value)
+            let prevIsUpper = (0x41...0x5A).contains(prev.value)
+            let nextIsLower = (index + 1 < scalars.count) && (0x61...0x7A).contains(scalars[index + 1].value)
+
+            if (prevIsLower && currIsUpper) || (prevIsUpper && currIsUpper && nextIsLower) {
+                segments.append(String(String.UnicodeScalarView(scalars[start..<index])))
+                start = index
+            }
+        }
+        segments.append(String(String.UnicodeScalarView(scalars[start..<scalars.count])))
+        return segments
     }
 
     static func check(_ text: String) -> StructureVerdict {
@@ -411,7 +487,7 @@ nonisolated enum LatinOrthography {
     /// such as mid-word `;`, `[`, `]`, unmatched `[` (e.g. `[vd`, `8iy[`), or `g-hk.0` while protecting URLs,
     /// contractions (`don'`), hyphens (`e-`), slashes (`yes/no`), alphanumeric tokens (`mp3`), and `word,word`.
     static func checkPrefix(_ text: String, lexicon: (any Lexicon)? = nil) -> StructureVerdict {
-        if isProtected(text) != nil {
+        if isProtected(text, lexicon: lexicon) != nil {
             return .valid
         }
         let lowered = text.lowercased()

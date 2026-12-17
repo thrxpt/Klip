@@ -430,7 +430,8 @@ nonisolated struct LayoutDetector: Sendable {
         layout: LayoutID,
         customDictionary: CustomDictionary
     ) -> Analysis {
-        let protectedReason = LatinOrthography.isProtected(text)
+        let effectiveLexicon = OverlayLexicon(custom: customDictionary, base: lexicon)
+        let protectedReason = LatinOrthography.isProtected(text, lexicon: effectiveLexicon)
         if matchesCustomDictionary(text, script: .latin, in: customDictionary) {
             return Analysis(
                 text: text,
@@ -452,8 +453,6 @@ nonisolated struct LayoutDetector: Sendable {
                 protectedReason: protectedReason
             )
         }
-
-        let effectiveLexicon = OverlayLexicon(custom: customDictionary, base: lexicon)
         let core = LatinOrthography.core(of: text)
         let lexical: LexicalVerdict
         if core.isEmpty {

@@ -59,6 +59,14 @@ struct SystemLexiconTests {
             ("wfh", "ได้"),
             ("df", "กด"),
             ("wx", "ไป"),
+            ("gxHo", "เป็น"),
+            ("gpHo", "เย็น"),
+            ("gsHo", "เห็น"),
+            ("gfHd", "เด็ก"),
+            ("cviN", "แอร์"),
+            ("gTv", "เธอ"),
+            ("dkiNf", "การ์ด"),
+            ("glkiN", "เสาร์"),
         ])
     }
 
@@ -77,7 +85,7 @@ struct SystemLexiconTests {
     @Test func realLexiconEnglishZeroFalsePositives() {
         assertZeroFalsePositives([
             "ok", "me", "if", "so", "cd",
-            "JSON", "WFH", "foo_bar", "https://apple.com", "user@test.com",
+            "JSON", "WFH", "foo_bar", "myVar", "iPhone", "iPad", "macOS", "SwiftUI", "getUserID", "https://apple.com", "user@test.com",
             "5555", "แอปKlip", "don't", "e-mail",
             "fixes", "apps", "users", "corrected", "running",
         ])
@@ -199,6 +207,14 @@ struct SystemLexiconTests {
             (",k", .latinQWERTY, "มา"),
             (",u", .latinQWERTY, "มี"),
             ("f^", .latinQWERTY, "ดู"),
+            ("gxHo", .latinQWERTY, "เป็น"),
+            ("gpHo", .latinQWERTY, "เย็น"),
+            ("gsHo", .latinQWERTY, "เห็น"),
+            ("gfHd", .latinQWERTY, "เด็ก"),
+            ("cviN", .latinQWERTY, "แอร์"),
+            ("gTv", .latinQWERTY, "เธอ"),
+            ("dkiNf", .latinQWERTY, "การ์ด"),
+            ("glkiN", .latinQWERTY, "เสาร์"),
             ("wxdyo", .latinQWERTY, "ไปกัน"),
             ("wxot", .latinQWERTY, "ไปนะ"),
         ])
@@ -263,6 +279,7 @@ struct SystemLexiconTests {
             "mkdir", "grpc", "firestore", "localhost", "stderr", "stdin",
             "workflow", "workflows", "github", "xcode", "vscode", "supabase",
             "full", "skip", "-v", ".o",
+            "myVar", "iPhone", "iPad", "macOS", "SwiftUI", "getUserID",
         ]
         for word in englishWords {
             var session = TypingSession(detector: det, settings: .default)
