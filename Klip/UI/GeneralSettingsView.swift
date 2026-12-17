@@ -7,7 +7,7 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         Form {
-            if !model.permissions.isAccessibilityGranted || !model.isThaiDictionaryReady {
+            if !model.permissions.isAccessibilityGranted || !model.isThaiDictionaryAvailable {
                 Section("Setup Required") {
                     if !model.permissions.isAccessibilityGranted {
                         let guidance = model.permissions.accessState.guidance
@@ -33,7 +33,7 @@ struct GeneralSettingsView: View {
                         }
                     }
 
-                    if !model.isThaiDictionaryReady {
+                    if !model.isThaiDictionaryAvailable {
                         Label(
                             "Thai dictionary appears disabled. Open Dictionary.app → Settings and enable พจนานุกรมภาษาไทย.",
                             systemImage: "book.closed"

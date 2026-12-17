@@ -312,11 +312,11 @@ struct AppModelLifecycleTests {
         )
         defer { harness.cleanup() }
 
-        let becameUnavailable = await waitUntil { !harness.model.isThaiDictionaryReady }
+        let becameUnavailable = await waitUntil { !harness.model.isThaiDictionaryAvailable }
         #expect(becameUnavailable)
 
         state.available = true
-        let recovered = await waitUntil(timeout: .seconds(1)) { harness.model.isThaiDictionaryReady }
+        let recovered = await waitUntil(timeout: .seconds(1)) { harness.model.isThaiDictionaryAvailable }
         #expect(recovered)
 
         let countAfterRecovery = state.callCount
@@ -333,11 +333,11 @@ struct AppModelLifecycleTests {
         )
         defer { harness.cleanup() }
 
-        #expect(await waitUntil(timeout: .seconds(1)) { !harness.model.isThaiDictionaryReady })
+        #expect(await waitUntil(timeout: .seconds(1)) { !harness.model.isThaiDictionaryAvailable })
 
         state.available = true
         harness.model.refreshOnMenuBarOpen()
-        #expect(await waitUntil(timeout: .seconds(1)) { harness.model.isThaiDictionaryReady })
+        #expect(await waitUntil(timeout: .seconds(1)) { harness.model.isThaiDictionaryAvailable })
 
         let subcaseB = MockThaiDictionaryState(available: false)
         let harnessB = makeHarness(
@@ -346,10 +346,10 @@ struct AppModelLifecycleTests {
             thaiDictionaryPollInterval: .seconds(60)
         )
         defer { harnessB.cleanup() }
-        #expect(await waitUntil(timeout: .seconds(1)) { !harnessB.model.isThaiDictionaryReady })
+        #expect(await waitUntil(timeout: .seconds(1)) { !harnessB.model.isThaiDictionaryAvailable })
         subcaseB.available = true
         harnessB.model.refreshOnSettingsOpen()
-        #expect(await waitUntil(timeout: .seconds(1)) { harnessB.model.isThaiDictionaryReady })
+        #expect(await waitUntil(timeout: .seconds(1)) { harnessB.model.isThaiDictionaryAvailable })
 
         let subcaseC = MockThaiDictionaryState(available: false)
         let harnessC = makeHarness(
@@ -358,10 +358,10 @@ struct AppModelLifecycleTests {
             thaiDictionaryPollInterval: .seconds(60)
         )
         defer { harnessC.cleanup() }
-        #expect(await waitUntil(timeout: .seconds(1)) { !harnessC.model.isThaiDictionaryReady })
+        #expect(await waitUntil(timeout: .seconds(1)) { !harnessC.model.isThaiDictionaryAvailable })
         subcaseC.available = true
         harnessC.model.restartEngine()
-        #expect(await waitUntil(timeout: .seconds(1)) { harnessC.model.isThaiDictionaryReady })
+        #expect(await waitUntil(timeout: .seconds(1)) { harnessC.model.isThaiDictionaryAvailable })
 
         let subcaseD = MockThaiDictionaryState(available: true)
         let harnessD = makeHarness(
@@ -370,20 +370,20 @@ struct AppModelLifecycleTests {
             thaiDictionaryPollInterval: .seconds(60)
         )
         defer { harnessD.cleanup() }
-        #expect(await waitUntil(timeout: .seconds(1)) { subcaseD.callCount >= 1 && harnessD.model.isThaiDictionaryReady })
+        #expect(await waitUntil(timeout: .seconds(1)) { subcaseD.callCount >= 1 && harnessD.model.isThaiDictionaryAvailable })
         subcaseD.available = false
         NotificationCenter.default.post(
             name: Notification.Name("DCSActiveDictionariesChangedNotification"),
             object: nil
         )
-        #expect(await waitUntil(timeout: .seconds(1)) { !harnessD.model.isThaiDictionaryReady })
+        #expect(await waitUntil(timeout: .seconds(1)) { !harnessD.model.isThaiDictionaryAvailable })
 
         subcaseD.available = true
         NotificationCenter.default.post(
             name: Notification.Name("DCSActiveDictionariesChangedNotification"),
             object: nil
         )
-        #expect(await waitUntil(timeout: .seconds(1)) { harnessD.model.isThaiDictionaryReady })
+        #expect(await waitUntil(timeout: .seconds(1)) { harnessD.model.isThaiDictionaryAvailable })
     }
 
     @Test func thaiDictionaryPollingStopsAfterMaxAttempts() async {
@@ -398,7 +398,7 @@ struct AppModelLifecycleTests {
 
         let reachedCap = await waitUntil(timeout: .seconds(1)) { state.callCount == 4 }
         #expect(reachedCap)
-        #expect(!harness.model.isThaiDictionaryReady)
+        #expect(!harness.model.isThaiDictionaryAvailable)
 
         try? await Task.sleep(for: .milliseconds(80))
         #expect(state.callCount == 4)
@@ -413,7 +413,7 @@ struct AppModelLifecycleTests {
         )
         defer { harness.cleanup() }
 
-        #expect(await waitUntil(timeout: .seconds(1)) { state.callCount == 1 && harness.model.isThaiDictionaryReady })
+        #expect(await waitUntil(timeout: .seconds(1)) { state.callCount == 1 && harness.model.isThaiDictionaryAvailable })
 
         harness.model.refreshOnSettingsOpen()
         try? await Task.sleep(for: .milliseconds(60))

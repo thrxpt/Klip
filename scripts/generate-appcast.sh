@@ -127,8 +127,22 @@ else
   TOOLS_DIR="$WORK_DIR/sparkle-tools"
   mkdir -p "$TOOLS_DIR"
   ARCHIVE_URL="https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+  EXPECTED_SHA256="${SPARKLE_ARCHIVE_SHA256:-}"
+  if [[ -z "$EXPECTED_SHA256" ]]; then
+    case "$SPARKLE_VERSION" in
+      2.11.0)
+        EXPECTED_SHA256="34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e"
+        ;;
+      *)
+        echo "Error: no pinned SHA-256 for Sparkle ${SPARKLE_VERSION}; update scripts/generate-appcast.sh or set SPARKLE_ARCHIVE_SHA256" >&2
+        exit 1
+        ;;
+    esac
+  fi
   echo "==> Downloading Sparkle ${SPARKLE_VERSION} CLI tools..."
   curl -fsSL "$ARCHIVE_URL" -o "$WORK_DIR/Sparkle.tar.xz"
+  printf '%s  %s
+' "$EXPECTED_SHA256" "$WORK_DIR/Sparkle.tar.xz" | shasum -a 256 -c - >/dev/null
   tar -xf "$WORK_DIR/Sparkle.tar.xz" -C "$TOOLS_DIR"
   GENERATE_APPCAST_BIN="$TOOLS_DIR/bin/generate_appcast"
 fi

@@ -15,7 +15,7 @@ struct MenuBarContentView: View {
                 accessibilityBanner
             }
 
-            if !model.isThaiDictionaryReady {
+            if !model.isThaiDictionaryAvailable {
                 thaiDictionaryBanner
             }
 

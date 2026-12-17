@@ -173,6 +173,7 @@ nonisolated enum SessionState: Sendable, Hashable {
     case composing(TypedWord, autoFixSuppressed: Bool)
     case committed(TypedWord, Delimiter)
     case fixed(FixRecord)
+    case overflowing
     case suspended(SuspendReason)
 }
 
@@ -242,14 +243,22 @@ nonisolated struct TypingSession: Sendable {
         let suppressed: Bool
 
         switch state {
+        case .overflowing:
+            return .pass
+
         case .composing(var existing, let wasSuppressed):
-            if existing.layout != activeLayout || existing.strokes.count >= Self.maxWordScalars {
-                state = .idle
+            if existing.strokes.count >= Self.maxWordScalars {
+                state = .overflowing
                 return .pass
             }
-            existing.strokes.append(typedKey.stroke)
-            word = existing
-            suppressed = wasSuppressed
+            if existing.layout != activeLayout {
+                word = TypedWord(strokes: [typedKey.stroke], layout: activeLayout, integrity: .exact)
+                suppressed = false
+            } else {
+                existing.strokes.append(typedKey.stroke)
+                word = existing
+                suppressed = wasSuppressed
+            }
 
         case .idle, .committed, .fixed, .suspended:
             word = TypedWord(strokes: [typedKey.stroke], layout: activeLayout, integrity: .exact)
@@ -363,7 +372,7 @@ nonisolated struct TypingSession: Sendable {
             }
             return performRevert(record, keepDelimiter: false)
 
-        case .idle, .suspended:
+        case .idle, .overflowing, .suspended:
             return .pass
         }
     }
@@ -439,7 +448,7 @@ nonisolated struct TypingSession: Sendable {
             state = .fixed(record)
             return .pass
 
-        case .idle, .committed, .fixed, .suspended:
+        case .idle, .committed, .fixed, .overflowing, .suspended:
             state = .idle
             return .pass
         }
@@ -456,7 +465,7 @@ nonisolated struct TypingSession: Sendable {
         case .committed(let word, let delimiter) where delimiter == .space:
             return performManualWordFix(word, delimiter: delimiter)
 
-        case .idle, .committed, .suspended:
+        case .idle, .committed, .overflowing, .suspended:
             state = .idle
             return SessionResponse(disposition: .swallow, output: [], sideEffects: [.convertSelection])
         }

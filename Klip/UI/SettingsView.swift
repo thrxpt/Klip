@@ -118,8 +118,6 @@ private struct SettingsWindowLifecycle: NSViewRepresentable {
         }
 
         func detach() {
-            pendingHideTask?.cancel()
-            pendingHideTask = nil
             for observer in observers {
                 NotificationCenter.default.removeObserver(observer)
             }
@@ -137,9 +135,13 @@ private struct SettingsWindowLifecycle: NSViewRepresentable {
 
         private func scheduleHideFromDock() {
             pendingHideTask?.cancel()
-            pendingHideTask = Task { @MainActor [weak self] in
-                guard !Task.isCancelled, let self, let window = self.attachedWindow else { return }
-                if !window.isVisible && NSApp.activationPolicy() != .accessory {
+            pendingHideTask = Task { @MainActor in
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                let hasVisibleNormalWindow = NSApp.windows.contains { window in
+                    window.isVisible && !(window is NSPanel) && window.level == .normal
+                }
+                if !hasVisibleNormalWindow && NSApp.activationPolicy() != .accessory {
                     NSApp.setActivationPolicy(.accessory)
                 }
             }

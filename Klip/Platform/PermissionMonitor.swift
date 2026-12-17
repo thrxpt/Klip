@@ -83,7 +83,7 @@ final class PermissionMonitor {
     private var notificationRefreshTask: Task<Void, Never>?
     private var onGrantHandler: (@MainActor () -> Void)?
     private var onChangeHandler: (@MainActor (Bool) -> Void)?
-    private var relay: AccessibilityNotificationRelay?
+    private var relay: MainActorNotificationRelay?
 
     private nonisolated static let allApplicationsTargetOption: (key: String, value: String)? = {
         let handle = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
@@ -175,7 +175,9 @@ final class PermissionMonitor {
 
     func observeChanges(_ handler: @escaping @MainActor (Bool) -> Void) {
         onChangeHandler = handler
-        relay = AccessibilityNotificationRelay { [weak self] in
+        relay = MainActorNotificationRelay(
+            distributedNames: [Notification.Name("com.apple.accessibility.api")]
+        ) { [weak self] in
             guard let self else { return }
             self.notificationRefreshTask?.cancel()
             self.notificationRefreshTask = Task { [weak self] in
@@ -331,29 +333,3 @@ final class PermissionMonitor {
     }
 }
 
-nonisolated private final class AccessibilityNotificationRelay: NSObject, @unchecked Sendable {
-    private let handler: @MainActor @Sendable () -> Void
-
-    init(handler: @escaping @MainActor @Sendable () -> Void) {
-        self.handler = handler
-        super.init()
-        DistributedNotificationCenter.default().addObserver(
-            self,
-            selector: #selector(handleNotification(_:)),
-            name: Notification.Name("com.apple.accessibility.api"),
-            object: nil,
-            suspensionBehavior: .deliverImmediately
-        )
-    }
-
-    deinit {
-        DistributedNotificationCenter.default().removeObserver(self)
-    }
-
-    @objc private func handleNotification(_ notification: Notification) {
-        let callback = handler
-        Task { @MainActor in
-            callback()
-        }
-    }
-}

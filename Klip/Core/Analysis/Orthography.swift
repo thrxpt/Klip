@@ -146,10 +146,6 @@ nonisolated enum ThaiOrthography {
         for (index, scalar) in scalars.enumerated() {
             let v = scalar.value
 
-            if isThaiDigit(scalar) {
-                return .violation(.thaiDigitInsideWord)
-            }
-
             // ASCII punctuation or digits embedded in a Thai token indicate wrong-layout Latin symbols/caps (e.g. "นพสก).
             if v < 0x80 && v != 0x20 {
                 return .violation(.unmatchedSymbolInThai(scalar))

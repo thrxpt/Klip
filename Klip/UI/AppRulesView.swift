@@ -76,11 +76,10 @@ struct AppRulesView: View {
                             Picker("Mode", selection: Binding(
                                 get: { rule.automation },
                                 set: { newMode in
-                                    model.settings.mutate { cfg in
-                                        if let idx = cfg.appRules.firstIndex(where: { $0.bundleID == rule.bundleID }) {
-                                            cfg.appRules[idx].automation = newMode
-                                        }
-                                    }
+                                    model.setAutomation(
+                                        newMode,
+                                        for: AppIdentity(pid: 0, bundleID: rule.bundleID, name: rule.displayName)
+                                    )
                                 }
                             )) {
                                 Text("Auto-fix").tag(Automation.auto)

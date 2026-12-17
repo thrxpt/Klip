@@ -35,7 +35,8 @@ struct SystemLexiconTests {
     }
 
     private var realDetector: LayoutDetector {
-        LayoutDetector(lexicon: DictionaryServicesLexicon.shared, segmenter: NLWordSegmenter())
+        DictionaryServicesLexicon.shared.warmUp()
+        return LayoutDetector(lexicon: DictionaryServicesLexicon.shared, segmenter: NLWordSegmenter())
     }
 
     @Test func realLexiconEnglishPositiveAutoFixes() {
