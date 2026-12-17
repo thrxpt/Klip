@@ -7,7 +7,7 @@ import Observation
 final class InputSourceController {
     private(set) var currentLayout: LayoutID?
     private(set) var availableLayouts: Set<LayoutID> = []
-    private var relay: NotificationRelay?
+    private var relay: MainActorNotificationRelay?
     private var verifySelectTask: Task<Void, Never>?
 
     init() {
@@ -42,7 +42,12 @@ final class InputSourceController {
     }
 
     func observeChanges(_ handler: @escaping @MainActor @Sendable (LayoutID?) -> Void) {
-        relay = NotificationRelay { [weak self] in
+        relay = MainActorNotificationRelay(
+            distributedNames: [
+                Notification.Name(rawValue: kTISNotifySelectedKeyboardInputSourceChanged as String),
+                Notification.Name(rawValue: kTISNotifyEnabledKeyboardInputSourcesChanged as String),
+            ]
+        ) { [weak self] in
             guard let self else { return }
             self.refresh()
             handler(self.currentLayout)
@@ -136,36 +141,3 @@ final class InputSourceController {
     }
 }
 
-nonisolated private final class NotificationRelay: NSObject, @unchecked Sendable {
-    private let handler: @MainActor @Sendable () -> Void
-
-    init(handler: @escaping @MainActor @Sendable () -> Void) {
-        self.handler = handler
-        super.init()
-        let center = DistributedNotificationCenter.default()
-        let names: [CFString] = [
-            kTISNotifySelectedKeyboardInputSourceChanged,
-            kTISNotifyEnabledKeyboardInputSourcesChanged,
-        ]
-        for cfName in names {
-            center.addObserver(
-                self,
-                selector: #selector(handleNotification(_:)),
-                name: Notification.Name(rawValue: cfName as String),
-                object: nil,
-                suspensionBehavior: .deliverImmediately
-            )
-        }
-    }
-
-    deinit {
-        DistributedNotificationCenter.default().removeObserver(self)
-    }
-
-    @objc private func handleNotification(_ notification: Notification) {
-        let callback = handler
-        Task { @MainActor in
-            callback()
-        }
-    }
-}
