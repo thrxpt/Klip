@@ -99,19 +99,16 @@ struct MenuBarContentView: View {
     }
 
     private var accessibilityBanner: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Accessibility Permission Needed")
+        let guidance = model.permissions.accessState.guidance
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(guidance.title)
                 .font(.caption.weight(.semibold))
-            Text(
-                model.permissions.didRequestAccess
-                    ? "Turn on Klip in Privacy & Security → Accessibility. If Klip isn't listed, click + to add it."
-                    : "Grant access so Klip can monitor keystrokes and replace wrong-layout text."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+            Text(guidance.message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
-            Button("Grant Access") {
+            Button(guidance.actionTitle) {
                 model.permissions.requestPrompt()
                 dismiss()
             }

@@ -18,3 +18,7 @@ default.profraw
 
 # Local Xcode configuration
 Config/Local.xcconfig
+
+# Code signing certificates and temporary keychains
+*.p12
+*.keychain-db

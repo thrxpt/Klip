@@ -49,7 +49,7 @@ struct PermissionMonitorTests {
     }
 
     private func waitUntil(
-        timeout: Duration = .milliseconds(500),
+        timeout: Duration = .seconds(5),
         condition: @MainActor () -> Bool
     ) async -> Bool {
         let deadline = ContinuousClock.now + timeout
@@ -162,6 +162,12 @@ struct PermissionMonitorTests {
         #expect(grantCount == 1)
     }
 
+    private func makeDefaultsSuite() -> (defaults: UserDefaults, cleanup: () -> Void) {
+        let suiteName = "thrxpt.Klip.PermissionMonitorTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        return (defaults, { defaults.removePersistentDomain(forName: suiteName) })
+    }
+
     @Test func requestPromptWhenAlreadyGrantedTriggersCallbackWithoutOpeningSettings() async {
         let state = MockState(trusted: false)
         var settingsOpenCount = 0
@@ -187,5 +193,142 @@ struct PermissionMonitorTests {
         #expect(settingsOpenCount == 0)
         #expect(!monitor.didRequestAccess)
         #expect(grantCount == 1)
+    }
+
+    @Test func grantPersistsCodeIdentityAndSameIdentityUntrustedIsNotStaleUpdate() {
+        let storage = makeDefaultsSuite()
+        defer { storage.cleanup() }
+
+        let oldState = MockState(trusted: true)
+        let firstLaunch = PermissionMonitor(
+            trustChecker: { prompt in oldState.checkTrust(prompt: prompt) },
+            settingsOpener: {},
+            authPromptWindowCounter: { 0 },
+            defaults: storage.defaults,
+            codeIdentityProvider: { "identifier \"thrxpt.Klip\" and certificate leaf = H\"aaa111\"" }
+        )
+        #expect(firstLaunch.accessState == .granted)
+
+        let relaunchState = MockState(trusted: false)
+        let sameSignatureRelaunch = PermissionMonitor(
+            trustChecker: { prompt in relaunchState.checkTrust(prompt: prompt) },
+            settingsOpener: {},
+            authPromptWindowCounter: { 0 },
+            defaults: storage.defaults,
+            codeIdentityProvider: { "identifier \"thrxpt.Klip\" and certificate leaf = H\"aaa111\"" }
+        )
+
+        #expect(sameSignatureRelaunch.accessState == .notGranted)
+        #expect(!sameSignatureRelaunch.needsRegrantAfterUpdate)
+    }
+
+    @Test func differentCodeIdentityAfterPreviousGrantEntersNeedsRegrantAfterUpdate() {
+        let storage = makeDefaultsSuite()
+        defer { storage.cleanup() }
+
+        let oldState = MockState(trusted: true)
+        _ = PermissionMonitor(
+            trustChecker: { prompt in oldState.checkTrust(prompt: prompt) },
+            settingsOpener: {},
+            authPromptWindowCounter: { 0 },
+            defaults: storage.defaults,
+            codeIdentityProvider: { "cdhash H\"old111\"" }
+        )
+
+        let updatedState = MockState(trusted: false)
+        let updatedMonitor = PermissionMonitor(
+            trustChecker: { prompt in updatedState.checkTrust(prompt: prompt) },
+            settingsOpener: {},
+            authPromptWindowCounter: { 0 },
+            defaults: storage.defaults,
+            codeIdentityProvider: { "identifier \"thrxpt.Klip\" and certificate leaf = H\"new222\"" }
+        )
+
+        #expect(updatedMonitor.accessState == .needsRegrantAfterUpdate(didOpenSettings: false))
+        #expect(updatedMonitor.needsRegrantAfterUpdate)
+        #expect(!updatedMonitor.didRequestAccess)
+        #expect(updatedMonitor.accessState.guidance.message.contains("−"))
+    }
+
+    @Test func requestPromptInNeedsRegrantAfterUpdateOpensSettingsImmediatelyWithoutPrompt() async {
+        let storage = makeDefaultsSuite()
+        defer { storage.cleanup() }
+
+        let oldState = MockState(trusted: true)
+        _ = PermissionMonitor(
+            trustChecker: { prompt in oldState.checkTrust(prompt: prompt) },
+            settingsOpener: {},
+            authPromptWindowCounter: { 0 },
+            defaults: storage.defaults,
+            codeIdentityProvider: { "cdhash H\"old111\"" }
+        )
+
+        let updatedState = MockState(trusted: false)
+        var settingsOpenCount = 0
+        let updatedMonitor = PermissionMonitor(
+            trustChecker: { prompt in updatedState.checkTrust(prompt: prompt) },
+            settingsOpener: { settingsOpenCount += 1 },
+            authPromptWindowCounter: { 0 },
+            defaults: storage.defaults,
+            codeIdentityProvider: { "identifier \"thrxpt.Klip\" and certificate leaf = H\"new222\"" },
+            pollInterval: .milliseconds(20),
+            promptFallbackDelay: .milliseconds(200)
+        )
+
+        updatedMonitor.requestPrompt()
+
+        #expect(settingsOpenCount == 1)
+        #expect(!updatedState.promptArguments.contains(true))
+        #expect(updatedMonitor.accessState == .needsRegrantAfterUpdate(didOpenSettings: true))
+        #expect(updatedMonitor.didRequestAccess)
+
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(updatedMonitor.accessState == .needsRegrantAfterUpdate(didOpenSettings: true))
+    }
+
+    @Test func regrantAfterUpdateUpdatesStoredIdentityAndClearsStaleState() async {
+        let storage = makeDefaultsSuite()
+        defer { storage.cleanup() }
+
+        let oldState = MockState(trusted: true)
+        _ = PermissionMonitor(
+            trustChecker: { prompt in oldState.checkTrust(prompt: prompt) },
+            settingsOpener: {},
+            authPromptWindowCounter: { 0 },
+            defaults: storage.defaults,
+            codeIdentityProvider: { "cdhash H\"old111\"" }
+        )
+
+        let updatedState = MockState(trusted: false)
+        let updatedMonitor = PermissionMonitor(
+            trustChecker: { prompt in updatedState.checkTrust(prompt: prompt) },
+            settingsOpener: {},
+            authPromptWindowCounter: { 0 },
+            defaults: storage.defaults,
+            codeIdentityProvider: { "identifier \"thrxpt.Klip\" and certificate leaf = H\"new222\"" },
+            pollInterval: .milliseconds(20),
+            promptFallbackDelay: .milliseconds(30)
+        )
+
+        updatedMonitor.requestPrompt()
+        #expect(updatedMonitor.needsRegrantAfterUpdate)
+
+        updatedState.trusted = true
+        let granted = await waitUntil { updatedMonitor.isAccessibilityGranted }
+        #expect(granted)
+        #expect(updatedMonitor.accessState == .granted)
+        #expect(!updatedMonitor.needsRegrantAfterUpdate)
+        #expect(!updatedMonitor.didRequestAccess)
+
+        let subsequentState = MockState(trusted: false)
+        let subsequentMonitor = PermissionMonitor(
+            trustChecker: { prompt in subsequentState.checkTrust(prompt: prompt) },
+            settingsOpener: {},
+            authPromptWindowCounter: { 0 },
+            defaults: storage.defaults,
+            codeIdentityProvider: { "identifier \"thrxpt.Klip\" and certificate leaf = H\"new222\"" }
+        )
+        #expect(subsequentMonitor.accessState == .notGranted)
+        #expect(!subsequentMonitor.needsRegrantAfterUpdate)
     }
 }

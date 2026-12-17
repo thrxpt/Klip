@@ -61,11 +61,84 @@ jobs:
             echo "is_prerelease=${IS_PRERELEASE}"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Configure release code signing
+        id: signing
+        shell: bash
+        env:
+          CERT_P12_B64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+          CERT_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          if [[ -z "$CERT_P12_B64" && -z "$CERT_PASSWORD" && -z "$CERT_IDENTITY" ]]; then
+            echo "signing_mode=ad-hoc" >> "$GITHUB_OUTPUT"
+            echo "keychain_path=" >> "$GITHUB_OUTPUT"
+            echo "No signing secrets configured; falling back to ad-hoc signing."
+            exit 0
+          fi
+
+          if [[ -z "$CERT_P12_B64" || -z "$CERT_PASSWORD" || -z "$CERT_IDENTITY" ]]; then
+            echo "Error: partial signing secrets configured. Set all three secrets: MACOS_SIGNING_CERT_P12_BASE64, MACOS_SIGNING_CERT_PASSWORD, MACOS_SIGNING_IDENTITY." >&2
+            exit 1
+          fi
+
+          KEYCHAIN_PATH="${RUNNER_TEMP}/klip-signing.keychain-db"
+          P12_PATH="${RUNNER_TEMP}/signing-cert.p12"
+          KEYCHAIN_PASS="$(uuidgen)"
+
+          rm -f "$KEYCHAIN_PATH" "$P12_PATH"
+          trap 'rm -f "$P12_PATH"' EXIT
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          printf '%s' "$CERT_P12_B64" | tr -d '[:space:]' | base64 --decode > "$P12_PATH"
+          security import "$P12_PATH" -k "$KEYCHAIN_PATH" -P "$CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+          rm -f "$P12_PATH"
+
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH" >/dev/null
+
+          IDENTITY_LIST="$(security find-identity -p codesigning "$KEYCHAIN_PATH")"
+          if ! grep -Fq "\"${CERT_IDENTITY}\"" <<< "$IDENTITY_LIST"; then
+            echo "Error: signing identity '${CERT_IDENTITY}' not found in imported .p12:" >&2
+            echo "$IDENTITY_LIST" >&2
+            exit 1
+          fi
+
+          if [[ "$CERT_IDENTITY" == Developer\ ID\ Application:* ]]; then
+            SIGNING_MODE="developer-id"
+            EXISTING_KEYCHAINS=()
+            while IFS= read -r line; do
+              cleaned="$(printf '%s' "$line" | sed -E 's/^[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/')"
+              if [[ -n "$cleaned" ]]; then
+                EXISTING_KEYCHAINS+=("$cleaned")
+              fi
+            done < <(security list-keychains -d user)
+            security list-keychains -d user -s "$KEYCHAIN_PATH" ${EXISTING_KEYCHAINS[@]+"${EXISTING_KEYCHAINS[@]}"}
+          else
+            SIGNING_MODE="self-signed"
+          fi
+
+          echo "signing_mode=${SIGNING_MODE}" >> "$GITHUB_OUTPUT"
+          echo "keychain_path=${KEYCHAIN_PATH}" >> "$GITHUB_OUTPUT"
+          echo "Configured release signing mode: ${SIGNING_MODE}"
+
       - name: Build, test, and package DMG
         env:
           VERSION: ${{ steps.version.outputs.version }}
           BUILD_NUMBER: ${{ github.run_number }}
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+          CODE_SIGN_KEYCHAIN: ${{ steps.signing.outputs.keychain_path }}
+          SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
+          if [[ "$SIGNING_MODE" == "developer-id" ]]; then
+            export DEVELOPER_ID_APP="$SIGNING_IDENTITY"
+          elif [[ "$SIGNING_MODE" == "self-signed" ]]; then
+            export SELF_SIGNED_CERT_IDENTITY="$SIGNING_IDENTITY"
+          fi
           ./scripts/release.sh "$VERSION" \
             --build-number "$BUILD_NUMBER" \
             --output-dir build/release
@@ -75,10 +148,50 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
         run: |
           SHA256="$(awk '{print $1}' build/release/SHA256SUMS.txt)"
 
-          cat <<'NOTES' > build/release/RELEASE_NOTES.md
+          if [[ "$SIGNING_MODE" == "developer-id" ]]; then
+            cat <<'NOTES' > build/release/RELEASE_NOTES.md
+          ## Installation
+
+          ### Homebrew Cask
+          ```bash
+          brew install --cask thrxpt/tap/klip
+          ```
+
+          ### Manual DMG
+          1. Download `Klip-__VERSION__.dmg` and drag `Klip.app` into `/Applications`.
+          2. Open **Klip** and grant **Accessibility** permission in **System Settings -> Privacy & Security -> Accessibility**.
+
+          **SHA256:** `__SHA256__`
+          NOTES
+          elif [[ "$SIGNING_MODE" == "self-signed" ]]; then
+            cat <<'NOTES' > build/release/RELEASE_NOTES.md
+          ## Installation
+
+          ### Homebrew Cask
+          ```bash
+          brew install --cask thrxpt/tap/klip
+          ```
+          Because this build is self-signed (not notarized with an Apple Developer ID), clear the quarantine attribute before first launch:
+          ```bash
+          xattr -dr com.apple.quarantine /Applications/Klip.app
+          ```
+
+          ### Manual DMG
+          1. Download `Klip-__VERSION__.dmg` and drag `Klip.app` into `/Applications`.
+          2. Because this build is self-signed (not notarized with an Apple Developer ID), clear the quarantine attribute before opening:
+          ```bash
+          xattr -dr com.apple.quarantine /Applications/Klip.app
+          ```
+          3. If you are upgrading from an older ad-hoc build, remove and re-add **Klip** in **System Settings -> Privacy & Security -> Accessibility** once. Future updates keep your Accessibility permission automatically.
+
+          **SHA256:** `__SHA256__`
+          NOTES
+          else
+            cat <<'NOTES' > build/release/RELEASE_NOTES.md
           ## Installation
 
           ### Homebrew Cask
@@ -100,6 +213,7 @@ jobs:
 
           **SHA256:** `__SHA256__`
           NOTES
+          fi
 
           VERSION="$VERSION" SHA256="$SHA256" python3 - <<'PY'
           import os
@@ -218,3 +332,14 @@ jobs:
           git -C "$TAP_DIR" commit -m "chore(klip): update to ${VERSION}"
           git -C "$TAP_DIR" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
             push origin HEAD:main
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+        run: |
+          if [[ -n "$KEYCHAIN_PATH" && -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
+            rm -f "$KEYCHAIN_PATH"
+          fi
+          rm -f "${RUNNER_TEMP}/signing-cert.p12"

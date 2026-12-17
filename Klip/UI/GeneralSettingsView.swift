@@ -10,26 +10,23 @@ struct GeneralSettingsView: View {
             if !model.permissions.isAccessibilityGranted || !model.isThaiDictionaryReady {
                 Section("Setup Required") {
                     if !model.permissions.isAccessibilityGranted {
+                        let guidance = model.permissions.accessState.guidance
                         HStack(spacing: 10) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                                 .font(.title3)
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Accessibility Permission Required")
+                                Text(guidance.title)
                                     .font(.headline)
-                                Text(
-                                    model.permissions.didRequestAccess
-                                        ? "Turn on Klip in Privacy & Security → Accessibility (click + if Klip isn't listed)."
-                                        : "Grant access to monitor typing and fix wrong layouts."
-                                )
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                Text(guidance.message)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
 
                             Spacer()
 
-                            Button("Grant Access") {
+                            Button(guidance.actionTitle) {
                                 model.permissions.requestPrompt()
                             }
                             .buttonStyle(.borderedProminent)

@@ -117,6 +117,15 @@ ARCHIVE_SIGN_ARGS=(
   DEVELOPMENT_TEAM=""
   ENABLE_HARDENED_RUNTIME=NO
 )
+CODESIGN_KEYCHAIN_ARGS=()
+
+if [[ -n "${CODE_SIGN_KEYCHAIN:-}" ]]; then
+  if [[ ! -f "$CODE_SIGN_KEYCHAIN" ]]; then
+    echo "Error: CODE_SIGN_KEYCHAIN not found at '$CODE_SIGN_KEYCHAIN'" >&2
+    exit 1
+  fi
+  CODESIGN_KEYCHAIN_ARGS=(--keychain "$CODE_SIGN_KEYCHAIN")
+fi
 
 if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
   SIGNING_MODE="developer-id"
@@ -126,7 +135,32 @@ if [[ -n "${DEVELOPER_ID_APP:-}" ]]; then
     DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-${APPLE_TEAM_ID:-}}"
     OTHER_CODE_SIGN_FLAGS="--timestamp"
   )
+elif [[ -n "${SELF_SIGNED_CERT_IDENTITY:-}" ]]; then
+  SIGNING_MODE="self-signed"
 fi
+
+sign_app_bundle() {
+  local app_bundle="$1"
+  local sparkle_fw="$2"
+  local identity="$3"
+  shift 3
+  local extra_flags=("$@")
+
+  local target
+  for target in \
+    "$sparkle_fw/Versions/B/XPCServices/Installer.xpc" \
+    "$sparkle_fw/Versions/B/XPCServices/Downloader.xpc" \
+    "$sparkle_fw/Versions/B/Autoupdate" \
+    "$sparkle_fw/Versions/B/Updater.app" \
+    "$sparkle_fw"
+  do
+    codesign --force ${extra_flags[@]+"${extra_flags[@]}"} ${CODESIGN_KEYCHAIN_ARGS[@]+"${CODESIGN_KEYCHAIN_ARGS[@]}"} \
+      --sign "$identity" "$target"
+  done
+
+  codesign --force ${extra_flags[@]+"${extra_flags[@]}"} ${CODESIGN_KEYCHAIN_ARGS[@]+"${CODESIGN_KEYCHAIN_ARGS[@]}"} \
+    --preserve-metadata=entitlements --sign "$identity" "$app_bundle"
+}
 
 echo "==> Archiving Klip v${VERSION} (build ${BUILD_NUMBER}, signing: ${SIGNING_MODE})..."
 xcodebuild archive \
@@ -160,21 +194,34 @@ lipo "$SPARKLE_FW/Versions/B/Sparkle" -verify_arch arm64
 lipo "$SPARKLE_FW/Versions/B/Sparkle" -verify_arch x86_64
 
 if [[ "$SIGNING_MODE" == "developer-id" ]]; then
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" \
-    "$SPARKLE_FW/Versions/B/XPCServices/Installer.xpc"
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" \
-    "$SPARKLE_FW/Versions/B/XPCServices/Downloader.xpc"
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" \
-    "$SPARKLE_FW/Versions/B/Autoupdate"
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" \
-    "$SPARKLE_FW/Versions/B/Updater.app"
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID_APP" \
-    "$SPARKLE_FW"
-  codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$DEVELOPER_ID_APP" \
-    "$STAGING_DIR/Klip.app"
+  sign_app_bundle "$STAGING_DIR/Klip.app" "$SPARKLE_FW" "$DEVELOPER_ID_APP" --options runtime --timestamp
+elif [[ "$SIGNING_MODE" == "self-signed" ]]; then
+  sign_app_bundle "$STAGING_DIR/Klip.app" "$SPARKLE_FW" "$SELF_SIGNED_CERT_IDENTITY"
 fi
 
 codesign --verify --deep --strict "$STAGING_DIR/Klip.app"
+
+DESIGNATED_REQ="$(codesign -d -r - "$STAGING_DIR/Klip.app" 2>&1)"
+DESIGNATED_LINE="$(printf '%s\n' "$DESIGNATED_REQ" | grep -E '^#? ?designated =>' | head -n 1 || true)"
+echo "==> Signing summary (${SIGNING_MODE}): ${DESIGNATED_LINE:-$DESIGNATED_REQ}"
+
+if [[ "$SIGNING_MODE" == "self-signed" ]]; then
+  if ! grep -Fq 'identifier "thrxpt.Klip"' <<< "$DESIGNATED_REQ" \
+    || ! grep -Fq 'certificate leaf = H"' <<< "$DESIGNATED_REQ" \
+    || grep -Fq 'cdhash' <<< "$DESIGNATED_REQ"; then
+    echo "Error: unexpected designated requirement for self-signed build:" >&2
+    echo "$DESIGNATED_REQ" >&2
+    exit 1
+  fi
+elif [[ "$SIGNING_MODE" == "developer-id" ]]; then
+  if ! grep -Fq 'identifier "thrxpt.Klip"' <<< "$DESIGNATED_REQ" \
+    || ! grep -Fq 'anchor apple generic' <<< "$DESIGNATED_REQ" \
+    || grep -Fq 'cdhash' <<< "$DESIGNATED_REQ"; then
+    echo "Error: unexpected designated requirement for developer-id build:" >&2
+    echo "$DESIGNATED_REQ" >&2
+    exit 1
+  fi
+fi
 
 DMG_NAME="Klip-${VERSION}.dmg"
 DMG_PATH="$OUTPUT_DIR/$DMG_NAME"
@@ -187,7 +234,8 @@ echo "==> Creating $DMG_PATH..."
   --version "$VERSION"
 
 if [[ "$SIGNING_MODE" == "developer-id" ]]; then
-  codesign --force --timestamp --sign "$DEVELOPER_ID_APP" "$DMG_PATH"
+  codesign --force --timestamp ${CODESIGN_KEYCHAIN_ARGS[@]+"${CODESIGN_KEYCHAIN_ARGS[@]}"} \
+    --sign "$DEVELOPER_ID_APP" "$DMG_PATH"
 
   if [[ -n "${NOTARYTOOL_PROFILE:-}" ]]; then
     echo "==> Notarizing with keychain profile ${NOTARYTOOL_PROFILE}..."
