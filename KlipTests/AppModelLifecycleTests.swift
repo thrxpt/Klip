@@ -4,7 +4,36 @@ import Testing
 @testable import Klip
 
 @MainActor
+@Suite(.serialized)
 struct AppModelLifecycleTests {
+    private final class MockThaiDictionaryState: Sendable {
+        struct Snapshot: Sendable {
+            var available: Bool
+            var callCount: Int = 0
+        }
+
+        private let storage: OSAllocatedUnfairLock<Snapshot>
+
+        init(available: Bool) {
+            self.storage = OSAllocatedUnfairLock(initialState: Snapshot(available: available))
+        }
+
+        var available: Bool {
+            get { storage.withLock { $0.available } }
+            set { storage.withLock { $0.available = newValue } }
+        }
+
+        var callCount: Int {
+            storage.withLock { $0.callCount }
+        }
+
+        func check() -> Bool {
+            storage.withLock { state in
+                state.callCount += 1
+                return state.available
+            }
+        }
+    }
     private final class MockTrustState: Sendable {
         private let storage: OSAllocatedUnfairLock<Bool>
 
@@ -97,7 +126,10 @@ struct AppModelLifecycleTests {
         queuedOutcomes: [Result<Void, LiveEngineError>] = [],
         fallbackOutcome: Result<Void, LiveEngineError> = .success(()),
         pollInterval: Duration = .milliseconds(15),
-        retryDelays: [Duration] = [.milliseconds(15), .milliseconds(15), .milliseconds(15)]
+        retryDelays: [Duration] = [.milliseconds(15), .milliseconds(15), .milliseconds(15)],
+        thaiDictionaryChecker: (@Sendable () -> Bool)? = nil,
+        thaiDictionaryPollInterval: Duration = AppModel.defaultThaiDictionaryPollInterval,
+        thaiDictionaryMaxPollAttempts: Int = AppModel.defaultThaiDictionaryMaxPollAttempts
     ) -> (model: AppModel, trust: MockTrustState, tracker: FakeEngineTracker, cleanup: () -> Void) {
         let trust = MockTrustState(trusted: trusted)
         let tracker = FakeEngineTracker(queuedOutcomes: queuedOutcomes, fallbackOutcome: fallbackOutcome)
@@ -116,7 +148,10 @@ struct AppModelLifecycleTests {
             settings: settings,
             permissions: permissions,
             engineFactory: { _, _, _, _, _ in FakeLiveEngine(tracker: tracker) },
-            engineStartRetryDelays: retryDelays
+            engineStartRetryDelays: retryDelays,
+            thaiDictionaryChecker: thaiDictionaryChecker,
+            thaiDictionaryPollInterval: thaiDictionaryPollInterval,
+            thaiDictionaryMaxPollAttempts: thaiDictionaryMaxPollAttempts
         )
         let cleanup: () -> Void = {
             model.stopEngine()
@@ -266,5 +301,122 @@ struct AppModelLifecycleTests {
         harness.model.restartEngine()
         #expect(harness.model.status == .running)
         #expect(harness.tracker.startAttempts == 2)
+    }
+
+    @Test func thaiDictionaryUnavailableRecoversViaPollingAndStopsPolling() async {
+        let state = MockThaiDictionaryState(available: false)
+        let harness = makeHarness(
+            trusted: true,
+            thaiDictionaryChecker: { state.check() },
+            thaiDictionaryPollInterval: .milliseconds(15)
+        )
+        defer { harness.cleanup() }
+
+        let becameUnavailable = await waitUntil { !harness.model.isThaiDictionaryReady }
+        #expect(becameUnavailable)
+
+        state.available = true
+        let recovered = await waitUntil(timeout: .seconds(1)) { harness.model.isThaiDictionaryReady }
+        #expect(recovered)
+
+        let countAfterRecovery = state.callCount
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(state.callCount == countAfterRecovery)
+    }
+
+    @Test func thaiDictionaryRecoversOnMenuBarSettingsRestartAndNotification() async {
+        let state = MockThaiDictionaryState(available: false)
+        let harness = makeHarness(
+            trusted: true,
+            thaiDictionaryChecker: { state.check() },
+            thaiDictionaryPollInterval: .seconds(60)
+        )
+        defer { harness.cleanup() }
+
+        #expect(await waitUntil(timeout: .seconds(1)) { !harness.model.isThaiDictionaryReady })
+
+        state.available = true
+        harness.model.refreshOnMenuBarOpen()
+        #expect(await waitUntil(timeout: .seconds(1)) { harness.model.isThaiDictionaryReady })
+
+        let subcaseB = MockThaiDictionaryState(available: false)
+        let harnessB = makeHarness(
+            trusted: true,
+            thaiDictionaryChecker: { subcaseB.check() },
+            thaiDictionaryPollInterval: .seconds(60)
+        )
+        defer { harnessB.cleanup() }
+        #expect(await waitUntil(timeout: .seconds(1)) { !harnessB.model.isThaiDictionaryReady })
+        subcaseB.available = true
+        harnessB.model.refreshOnSettingsOpen()
+        #expect(await waitUntil(timeout: .seconds(1)) { harnessB.model.isThaiDictionaryReady })
+
+        let subcaseC = MockThaiDictionaryState(available: false)
+        let harnessC = makeHarness(
+            trusted: true,
+            thaiDictionaryChecker: { subcaseC.check() },
+            thaiDictionaryPollInterval: .seconds(60)
+        )
+        defer { harnessC.cleanup() }
+        #expect(await waitUntil(timeout: .seconds(1)) { !harnessC.model.isThaiDictionaryReady })
+        subcaseC.available = true
+        harnessC.model.restartEngine()
+        #expect(await waitUntil(timeout: .seconds(1)) { harnessC.model.isThaiDictionaryReady })
+
+        let subcaseD = MockThaiDictionaryState(available: true)
+        let harnessD = makeHarness(
+            trusted: true,
+            thaiDictionaryChecker: { subcaseD.check() },
+            thaiDictionaryPollInterval: .seconds(60)
+        )
+        defer { harnessD.cleanup() }
+        #expect(await waitUntil(timeout: .seconds(1)) { subcaseD.callCount >= 1 && harnessD.model.isThaiDictionaryReady })
+        subcaseD.available = false
+        NotificationCenter.default.post(
+            name: Notification.Name("DCSActiveDictionariesChangedNotification"),
+            object: nil
+        )
+        #expect(await waitUntil(timeout: .seconds(1)) { !harnessD.model.isThaiDictionaryReady })
+
+        subcaseD.available = true
+        NotificationCenter.default.post(
+            name: Notification.Name("DCSActiveDictionariesChangedNotification"),
+            object: nil
+        )
+        #expect(await waitUntil(timeout: .seconds(1)) { harnessD.model.isThaiDictionaryReady })
+    }
+
+    @Test func thaiDictionaryPollingStopsAfterMaxAttempts() async {
+        let state = MockThaiDictionaryState(available: false)
+        let harness = makeHarness(
+            trusted: true,
+            thaiDictionaryChecker: { state.check() },
+            thaiDictionaryPollInterval: .milliseconds(15),
+            thaiDictionaryMaxPollAttempts: 3
+        )
+        defer { harness.cleanup() }
+
+        let reachedCap = await waitUntil(timeout: .seconds(1)) { state.callCount == 4 }
+        #expect(reachedCap)
+        #expect(!harness.model.isThaiDictionaryReady)
+
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(state.callCount == 4)
+    }
+
+    @Test func thaiDictionaryRefreshOnSettingsOpenSkipsWhenAlreadyReady() async {
+        let state = MockThaiDictionaryState(available: true)
+        let harness = makeHarness(
+            trusted: true,
+            thaiDictionaryChecker: { state.check() },
+            thaiDictionaryPollInterval: .seconds(60)
+        )
+        defer { harness.cleanup() }
+
+        #expect(await waitUntil(timeout: .seconds(1)) { state.callCount == 1 && harness.model.isThaiDictionaryReady })
+
+        harness.model.refreshOnSettingsOpen()
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(state.callCount == 1)
     }
 }

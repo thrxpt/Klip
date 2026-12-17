@@ -27,13 +27,18 @@ struct SettingsView: View {
                 }
         }
         .frame(width: 520, height: 460)
-        .background(SettingsWindowLifecycle())
+        .onAppear {
+            model.refreshOnSettingsOpen()
+        }
+        .background(SettingsWindowLifecycle(onBecomeKey: { model.refreshOnSettingsOpen() }))
     }
 }
 
 private struct SettingsWindowLifecycle: NSViewRepresentable {
+    let onBecomeKey: @MainActor () -> Void
+
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(onBecomeKey: onBecomeKey)
     }
 
     func makeNSView(context: Context) -> ObserverView {
@@ -43,6 +48,7 @@ private struct SettingsWindowLifecycle: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: ObserverView, context: Context) {
+        context.coordinator.onBecomeKey = onBecomeKey
         if let window = nsView.window {
             context.coordinator.attach(to: window)
         }
@@ -71,9 +77,14 @@ private struct SettingsWindowLifecycle: NSViewRepresentable {
     }
 
     final class Coordinator {
+        var onBecomeKey: @MainActor () -> Void
         private weak var attachedWindow: NSWindow?
         private var observers: [NSObjectProtocol] = []
         private var pendingHideTask: Task<Void, Never>?
+
+        init(onBecomeKey: @escaping @MainActor () -> Void) {
+            self.onBecomeKey = onBecomeKey
+        }
 
         func attach(to window: NSWindow) {
             showInDock()
@@ -91,6 +102,7 @@ private struct SettingsWindowLifecycle: NSViewRepresentable {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.showInDock()
+                    self?.onBecomeKey()
                 }
             }
             let willClose = center.addObserver(

@@ -49,6 +49,8 @@ final class AppModel {
         .milliseconds(800),
         .milliseconds(1500),
     ]
+    nonisolated static let defaultThaiDictionaryPollInterval: Duration = .seconds(3)
+    nonisolated static let defaultThaiDictionaryMaxPollAttempts = 60
 
     let settings: SettingsStore
     let history = ConversionHistory(capacity: 50)
@@ -68,13 +70,25 @@ final class AppModel {
     private let popup = ConversionPopupController()
     private let engineFactory: EngineFactory
     private let engineStartRetryDelays: [Duration]
+    private let thaiDictionaryChecker: (@Sendable () -> Bool)?
+    private let thaiDictionaryPollInterval: Duration
+    private let thaiDictionaryMaxPollAttempts: Int
+    @ObservationIgnored nonisolated(unsafe) private var thaiDictionaryRefreshTask: Task<Void, Never>?
+    private var needsAnotherThaiDictionaryRefresh = false
+    private var thaiDictionaryPollExhausted = false
+    @ObservationIgnored nonisolated(unsafe) private var thaiDictionaryPollTask: Task<Void, Never>?
+    private var dictionaryRelay: DictionaryNotificationRelay?
     private var engine: (any LiveEngineControlling)?
-    private var effectsTask: Task<Void, Never>?
-    private var delayedLayoutRefreshTask: Task<Void, Never>?
-    private var engineStartRetryTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var effectsTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var delayedLayoutRefreshTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var engineStartRetryTask: Task<Void, Never>?
+
+    nonisolated static var isRunningUnderTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
 
     var isRunningUnderTests: Bool {
-        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        Self.isRunningUnderTests
     }
 
     var isThaiDictionaryReady: Bool {
@@ -109,7 +123,7 @@ final class AppModel {
 
     convenience init(startServices: Bool = true) {
         let startsServices = startServices
-            && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+            && !Self.isRunningUnderTests
         self.init(
             startServices: startsServices,
             settings: SettingsStore(),
@@ -131,15 +145,30 @@ final class AppModel {
         settings: SettingsStore,
         permissions: PermissionMonitor,
         engineFactory: @escaping EngineFactory,
-        engineStartRetryDelays: [Duration] = AppModel.defaultEngineStartRetryDelays
+        engineStartRetryDelays: [Duration] = AppModel.defaultEngineStartRetryDelays,
+        thaiDictionaryChecker: (@Sendable () -> Bool)? = nil,
+        thaiDictionaryPollInterval: Duration = AppModel.defaultThaiDictionaryPollInterval,
+        thaiDictionaryMaxPollAttempts: Int = AppModel.defaultThaiDictionaryMaxPollAttempts
     ) {
         self.settings = settings
         self.permissions = permissions
         self.engineFactory = engineFactory
         self.engineStartRetryDelays = engineStartRetryDelays
+        self.thaiDictionaryPollInterval = thaiDictionaryPollInterval
+        self.thaiDictionaryMaxPollAttempts = max(1, thaiDictionaryMaxPollAttempts)
         self.launchAtLogin = loginItem.isEnabled
 
-        guard startServices else { return }
+        guard startServices else {
+            self.thaiDictionaryChecker = thaiDictionaryChecker
+            return
+        }
+        if let thaiDictionaryChecker {
+            self.thaiDictionaryChecker = thaiDictionaryChecker
+        } else if !Self.isRunningUnderTests {
+            self.thaiDictionaryChecker = { DictionaryServicesLexicon.shared.refreshThaiDictionaryAvailability() }
+        } else {
+            self.thaiDictionaryChecker = nil
+        }
 
         settings.onChange = { [weak self] newSettings in
             self?.engine?.update(settings: newSettings)
@@ -152,6 +181,9 @@ final class AppModel {
             self.engine?.update(frontmost: app)
             self.refreshInputSourceFromSystem()
             self.scheduleDelayedInputSourceRefresh(milliseconds: 60)
+            if !self.isThaiDictionaryAvailable {
+                self.refreshThaiDictionaryAvailability()
+            }
         }
 
         inputSources.observeChanges { [weak self] layout in
@@ -171,16 +203,26 @@ final class AppModel {
             }
         }
 
-        if !isRunningUnderTests {
-            Task { [weak self] in
-                let thaiReady = await Task.detached(priority: .utility) {
-                    let lex = DictionaryServicesLexicon.shared
-                    lex.warmUp()
-                    return lex.isThaiDictionaryAvailable
-                }.value
-                self?.isThaiDictionaryAvailable = thaiReady
+        if self.thaiDictionaryChecker != nil {
+            dictionaryRelay = DictionaryNotificationRelay { [weak self] in
+                self?.refreshThaiDictionaryAvailability()
             }
+            if thaiDictionaryChecker == nil {
+                thaiDictionaryRefreshTask = Task { [weak self] in
+                    let thaiReady = await Task.detached(priority: .utility) {
+                        let lex = DictionaryServicesLexicon.shared
+                        lex.warmUp()
+                        return lex.isThaiDictionaryAvailable
+                    }.value
+                    guard !Task.isCancelled, let self else { return }
+                    self.finishThaiDictionaryRefresh(thaiReady)
+                }
+            } else {
+                refreshThaiDictionaryAvailability()
+            }
+        }
 
+        if !Self.isRunningUnderTests {
             updater.start(automaticallyChecksForUpdates: settings.value.automaticallyCheckForUpdates)
         }
         bootEngineOrPollPermissions()
@@ -272,11 +314,21 @@ final class AppModel {
             bootEngineOrPollPermissions()
         }
         refreshInputSourceFromSystem()
+        if !isThaiDictionaryAvailable {
+            refreshThaiDictionaryAvailability()
+        }
+    }
+
+    func refreshOnSettingsOpen() {
+        if !isThaiDictionaryAvailable {
+            refreshThaiDictionaryAvailability()
+        }
     }
 
     func restartEngine() {
         stopEngine()
         bootEngineOrPollPermissions()
+        refreshThaiDictionaryAvailability()
     }
 
     func stopEngine() {
@@ -286,8 +338,22 @@ final class AppModel {
         delayedLayoutRefreshTask = nil
         effectsTask?.cancel()
         effectsTask = nil
+        thaiDictionaryRefreshTask?.cancel()
+        thaiDictionaryRefreshTask = nil
+        needsAnotherThaiDictionaryRefresh = false
+        thaiDictionaryPollExhausted = false
+        thaiDictionaryPollTask?.cancel()
+        thaiDictionaryPollTask = nil
         engine?.stop()
         engine = nil
+    }
+
+    deinit {
+        engineStartRetryTask?.cancel()
+        delayedLayoutRefreshTask?.cancel()
+        effectsTask?.cancel()
+        thaiDictionaryRefreshTask?.cancel()
+        thaiDictionaryPollTask?.cancel()
     }
 
     private func refreshInputSourceFromSystem() {
@@ -525,5 +591,92 @@ final class AppModel {
             return
         }
         status = .running
+    }
+
+    func refreshThaiDictionaryAvailability() {
+        refreshThaiDictionaryAvailability(coalesceIfRunning: true)
+    }
+
+    private func refreshThaiDictionaryAvailability(coalesceIfRunning: Bool) {
+        guard let checker = thaiDictionaryChecker else { return }
+        if thaiDictionaryRefreshTask != nil {
+            if coalesceIfRunning {
+                needsAnotherThaiDictionaryRefresh = true
+            }
+            return
+        }
+        thaiDictionaryRefreshTask = Task { [weak self] in
+            let available = await Task.detached(priority: .utility) {
+                checker()
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.finishThaiDictionaryRefresh(available)
+        }
+    }
+
+    private func finishThaiDictionaryRefresh(_ available: Bool) {
+        thaiDictionaryRefreshTask = nil
+        applyThaiDictionaryAvailability(available)
+        if needsAnotherThaiDictionaryRefresh {
+            needsAnotherThaiDictionaryRefresh = false
+            refreshThaiDictionaryAvailability(coalesceIfRunning: true)
+        }
+    }
+
+    private func applyThaiDictionaryAvailability(_ available: Bool) {
+        isThaiDictionaryAvailable = available
+        if available {
+            thaiDictionaryPollTask?.cancel()
+            thaiDictionaryPollTask = nil
+            thaiDictionaryPollExhausted = false
+        } else {
+            startThaiDictionaryPollingIfNeeded()
+        }
+    }
+
+    private func startThaiDictionaryPollingIfNeeded() {
+        guard thaiDictionaryChecker != nil, thaiDictionaryPollTask == nil, !thaiDictionaryPollExhausted else { return }
+        let interval = thaiDictionaryPollInterval
+        let maxAttempts = thaiDictionaryMaxPollAttempts
+        thaiDictionaryPollTask = Task { [weak self] in
+            for _ in 0..<maxAttempts {
+                guard !Task.isCancelled else { break }
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self, !self.isThaiDictionaryAvailable else { break }
+                self.refreshThaiDictionaryAvailability(coalesceIfRunning: false)
+            }
+            if !Task.isCancelled, let self {
+                if !self.isThaiDictionaryAvailable {
+                    self.thaiDictionaryPollExhausted = true
+                }
+                self.thaiDictionaryPollTask = nil
+            }
+        }
+    }
+}
+
+nonisolated private final class DictionaryNotificationRelay: NSObject, @unchecked Sendable {
+    private let handler: @MainActor @Sendable () -> Void
+
+    init(handler: @escaping @MainActor @Sendable () -> Void) {
+        self.handler = handler
+        super.init()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleNotification(_:)),
+            name: Notification.Name("DCSActiveDictionariesChangedNotification"),
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleNotification(_ notification: Notification) {
+        let callback = handler
+        Task { @MainActor in
+            callback()
+        }
     }
 }
