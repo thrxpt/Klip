@@ -4,16 +4,77 @@ import CoreGraphics
 import Darwin
 import Foundation
 import Observation
+import Security
+
+nonisolated struct AccessibilityPromptGuidance: Equatable, Sendable {
+    let title: String
+    let message: String
+    let actionTitle: String
+}
+
+nonisolated enum AccessibilityAccessState: Equatable, Sendable {
+    case granted
+    case notGranted
+    case awaitingSystemSettings
+    case needsRegrantAfterUpdate(didOpenSettings: Bool)
+
+    var guidance: AccessibilityPromptGuidance {
+        switch self {
+        case .granted, .notGranted:
+            return AccessibilityPromptGuidance(
+                title: "Accessibility Permission Needed",
+                message: "Grant access so Klip can monitor keystrokes and replace wrong-layout text.",
+                actionTitle: "Grant Access"
+            )
+        case .awaitingSystemSettings:
+            return AccessibilityPromptGuidance(
+                title: "Accessibility Permission Needed",
+                message: "Turn on Klip in Privacy & Security → Accessibility. If Klip is already on, select it, click − to remove it, then click + to re-add.",
+                actionTitle: "Grant Access"
+            )
+        case .needsRegrantAfterUpdate:
+            return AccessibilityPromptGuidance(
+                title: "Re-enable Accessibility After Update",
+                message: "Klip was updated with a new signature, so macOS kept a stale entry. Select Klip in Privacy & Security → Accessibility, click − to remove it, then click + to re-add.",
+                actionTitle: "Open Accessibility Settings"
+            )
+        }
+    }
+}
 
 @MainActor
 @Observable
 final class PermissionMonitor {
-    private(set) var isAccessibilityGranted: Bool = false
-    private(set) var didRequestAccess: Bool = false
+    private static let lastGrantedIdentityKey = "klip.accessibility.lastGrantedCodeIdentity"
+
+    private(set) var accessState: AccessibilityAccessState = .notGranted
+
+    var isAccessibilityGranted: Bool {
+        accessState == .granted
+    }
+
+    var didRequestAccess: Bool {
+        switch accessState {
+        case .awaitingSystemSettings, .needsRegrantAfterUpdate(didOpenSettings: true):
+            return true
+        case .granted, .notGranted, .needsRegrantAfterUpdate(didOpenSettings: false):
+            return false
+        }
+    }
+
+    var needsRegrantAfterUpdate: Bool {
+        if case .needsRegrantAfterUpdate = accessState {
+            return true
+        }
+        return false
+    }
 
     private let trustChecker: @Sendable (Bool) -> Bool
     private let settingsOpener: @MainActor () -> Void
     private let authPromptWindowCounter: @MainActor () -> Int
+    private let defaults: UserDefaults?
+    private let currentCodeIdentity: String?
+    private var lastGrantedCodeIdentity: String?
     private let pollInterval: Duration
     private let promptFallbackDelay: Duration
 
@@ -44,15 +105,43 @@ final class PermissionMonitor {
         trustChecker: @escaping @Sendable (_ prompt: Bool) -> Bool = PermissionMonitor.checkAccessibilityTrusted,
         settingsOpener: @escaping @MainActor () -> Void = PermissionMonitor.openAccessibilitySettings,
         authPromptWindowCounter: @escaping @MainActor () -> Int = PermissionMonitor.visibleAuthPromptWindowCount,
+        defaults: UserDefaults? = nil,
+        codeIdentityProvider: @escaping @Sendable () -> String? = PermissionMonitor.currentCodeIdentity,
         pollInterval: Duration = .milliseconds(750),
         promptFallbackDelay: Duration = .milliseconds(300)
     ) {
         self.trustChecker = trustChecker
         self.settingsOpener = settingsOpener
         self.authPromptWindowCounter = authPromptWindowCounter
+        self.defaults = defaults
+        self.currentCodeIdentity = codeIdentityProvider()
+        self.lastGrantedCodeIdentity = defaults?.string(forKey: Self.lastGrantedIdentityKey)
         self.pollInterval = pollInterval
         self.promptFallbackDelay = promptFallbackDelay
         refresh()
+    }
+
+    nonisolated static func currentCodeIdentity() -> String? {
+        var selfCode: SecCode?
+        guard SecCodeCopySelf([], &selfCode) == errSecSuccess, let selfCode else {
+            return nil
+        }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(selfCode, [], &staticCode) == errSecSuccess,
+              let staticCode else {
+            return nil
+        }
+        var requirement: SecRequirement?
+        guard SecCodeCopyDesignatedRequirement(staticCode, [], &requirement) == errSecSuccess,
+              let requirement else {
+            return nil
+        }
+        var requirementString: CFString?
+        guard SecRequirementCopyString(requirement, [], &requirementString) == errSecSuccess,
+              let requirementString else {
+            return nil
+        }
+        return requirementString as String
     }
 
     nonisolated static func checkAccessibilityTrusted(prompt: Bool = false) -> Bool {
@@ -87,12 +176,17 @@ final class PermissionMonitor {
     }
 
     func requestPrompt() {
+        if needsRegrantAfterUpdate {
+            openSystemSettings()
+            return
+        }
+
         let beforePromptWindows = authPromptWindowCounter()
         let granted = trustChecker(true)
         applyTrustState(granted)
         guard !isAccessibilityGranted else { return }
 
-        didRequestAccess = true
+        accessState = .awaitingSystemSettings
         startPollingUntilGranted()
 
         promptFallbackTask?.cancel()
@@ -111,7 +205,9 @@ final class PermissionMonitor {
     func openSystemSettings() {
         refresh()
         guard !isAccessibilityGranted else { return }
-        didRequestAccess = true
+        accessState = needsRegrantAfterUpdate
+            ? .needsRegrantAfterUpdate(didOpenSettings: true)
+            : .awaitingSystemSettings
         promptFallbackTask?.cancel()
         promptFallbackTask = nil
         settingsOpener()
@@ -146,13 +242,28 @@ final class PermissionMonitor {
 
     private func applyTrustState(_ granted: Bool) {
         let previous = isAccessibilityGranted
-        isAccessibilityGranted = granted
         if granted {
-            didRequestAccess = false
+            accessState = .granted
+            if let current = currentCodeIdentity {
+                lastGrantedCodeIdentity = current
+                defaults?.set(current, forKey: Self.lastGrantedIdentityKey)
+            }
             pollTask?.cancel()
             pollTask = nil
             promptFallbackTask?.cancel()
             promptFallbackTask = nil
+        } else {
+            let hasSignatureMismatch = lastGrantedCodeIdentity != nil
+                && currentCodeIdentity != nil
+                && lastGrantedCodeIdentity != currentCodeIdentity
+            if hasSignatureMismatch {
+                let previouslyOpened = (accessState == .needsRegrantAfterUpdate(didOpenSettings: true))
+                accessState = .needsRegrantAfterUpdate(didOpenSettings: previouslyOpened)
+            } else if accessState == .awaitingSystemSettings {
+                accessState = .awaitingSystemSettings
+            } else {
+                accessState = .notGranted
+            }
         }
         if granted != previous {
             onChangeHandler?(granted)

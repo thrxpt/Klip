@@ -113,7 +113,7 @@ final class AppModel {
         self.init(
             startServices: startsServices,
             settings: SettingsStore(),
-            permissions: PermissionMonitor(),
+            permissions: PermissionMonitor(defaults: .standard),
             engineFactory: { settings, lexicon, segmenter, frontmost, activeLayout in
                 LiveEngine(
                     settings: settings,
