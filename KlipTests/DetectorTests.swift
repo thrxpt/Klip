@@ -146,6 +146,30 @@ struct DetectorTests {
         }
     }
 
+    @Test func midWordImpossibleLatinPrefixConvertsThreeCharAndCompoundThai() {
+        let lex = SetLexicon(
+            thai: ["ได้", "กิน", "เรา", "กัน", "ไป", "นะ", "ฟิน"],
+            latin: ["about", "sound", "write", "depend"],
+            strictLatinPrefixes: true
+        )
+        let det = LayoutDetector(lexicon: lex, segmenter: NLWordSegmenter())
+
+        for input in ["wfh", "dbo", "gik", "wxot", "wxdyo"] {
+            let word = TypedWord(typing: input, on: .latinQWERTY)!
+            #expect(det.evaluateMidWord(word, pair: .kedmanee).decision == .fix(confidence: .medium), "Expected medium fix for \(input)")
+        }
+
+        for prefix in ["wx", "abo"] {
+            let word = TypedWord(typing: prefix, on: .latinQWERTY)!
+            #expect(!det.evaluateMidWord(word, pair: .kedmanee).decision.shouldFix, "Must wait on valid prefix \(prefix)")
+        }
+
+        var custom = CustomDictionary()
+        _ = custom.add("wfhdev")
+        let protectedWord = TypedWord(typing: "wfh", on: .latinQWERTY)!
+        #expect(!det.evaluateMidWord(protectedWord, pair: .kedmanee, customDictionary: custom).decision.shouldFix)
+    }
+
     @Test func customDictionaryValidationAndIndexBehavior() throws {
         var dict = CustomDictionary()
         #expect(dict.isEmpty)

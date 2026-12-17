@@ -2,6 +2,13 @@ import Foundation
 
 nonisolated protocol Lexicon: Sendable {
     func contains(_ word: String, script: Script) -> Bool
+    func hasLatinPrefix(_ prefix: String) -> Bool
+}
+
+extension Lexicon {
+    nonisolated func hasLatinPrefix(_ prefix: String) -> Bool {
+        true
+    }
 }
 
 nonisolated protocol WordSegmenter: Sendable {
@@ -11,10 +18,12 @@ nonisolated protocol WordSegmenter: Sendable {
 nonisolated struct SetLexicon: Lexicon {
     let thai: Set<String>
     let latin: Set<String>
+    let strictLatinPrefixes: Bool
 
-    init(thai: Set<String> = [], latin: Set<String> = []) {
+    init(thai: Set<String> = [], latin: Set<String> = [], strictLatinPrefixes: Bool = false) {
         self.thai = Set(thai.map { $0.precomposedStringWithCanonicalMapping })
         self.latin = Set(latin.map { $0.lowercased() })
+        self.strictLatinPrefixes = strictLatinPrefixes
     }
 
     func contains(_ word: String, script: Script) -> Bool {
@@ -24,6 +33,12 @@ nonisolated struct SetLexicon: Lexicon {
         case .latin:
             return latin.contains(word.lowercased())
         }
+    }
+
+    func hasLatinPrefix(_ prefix: String) -> Bool {
+        guard strictLatinPrefixes else { return true }
+        let lower = prefix.lowercased()
+        return latin.contains { $0.hasPrefix(lower) }
     }
 }
 
