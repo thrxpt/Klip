@@ -21,6 +21,10 @@ final class SelectionConverter {
     private let pasteboard: PasteboardTransaction
     private var lastAXToggle: AXToggleRecord?
 
+    func recordAXToggle(output: String, original: String, sourceLayout: LayoutID) {
+        lastAXToggle = AXToggleRecord(output: output, original: original, sourceLayout: sourceLayout)
+    }
+
     init(pasteboard: PasteboardTransaction? = nil) {
         self.pasteboard = pasteboard ?? PasteboardTransaction()
     }
@@ -48,10 +52,14 @@ final class SelectionConverter {
                 return (.convertedViaAX(summary), result.targetLayout)
             }
 
-            pasteboard.provide(result.text) {
-                keyboard.pressPaste(via: .session)
+            if readSelectedText(from: element) == axSelected {
+                pasteboard.provide(result.text) {
+                    keyboard.pressPaste(via: .session)
+                }
+                return (.convertedViaPaste(summary), result.targetLayout)
             }
-            return (.convertedViaPaste(summary), result.targetLayout)
+            lastAXToggle = AXToggleRecord(output: result.text, original: axSelected, sourceLayout: result.sourceLayout)
+            return (.convertedViaAX(summary), result.targetLayout)
         }
 
         if let element = focused,
@@ -73,7 +81,9 @@ final class SelectionConverter {
             }
         }
 
-        if let copied = await pasteboard.capture(trigger: { keyboard.pressCopy(via: .session) }),
+        let confirmedEmptySelection = focused.map(hasZeroLengthSelection(in:)) ?? false
+        if !confirmedEmptySelection,
+           let copied = await pasteboard.capture(trigger: { keyboard.pressCopy(via: .session) }),
            !copied.isEmpty {
             let result = converter.convert(copied)
             let sourceLayout = result.direction.sourceLayout(in: pair)
@@ -97,7 +107,7 @@ final class SelectionConverter {
         return (.nothingSelected, nil)
     }
 
-    private func convertPreservingToggle(
+    func convertPreservingToggle(
         _ input: String,
         converter: TextConverter,
         pair: LayoutPair
@@ -123,6 +133,19 @@ final class SelectionConverter {
         let axElement = element as! AXUIElement
         AXUIElementSetMessagingTimeout(axElement, 0.25)
         return axElement
+    }
+
+    private func hasZeroLengthSelection(in element: AXUIElement) -> Bool {
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+              let rangeValue = rangeRef else {
+            return false
+        }
+        var range = CFRange()
+        guard AXValueGetValue(rangeValue as! AXValue, .cfRange, &range) else {
+            return false
+        }
+        return range.length == 0
     }
 
     private func readSelectedText(from element: AXUIElement) -> String? {
@@ -151,10 +174,14 @@ final class SelectionConverter {
             return nil
         }
 
-        let nsText = fullText as NSString
-        guard caretRange.location <= nsText.length else { return nil }
+        return Self.wordRangeBeforeCaret(in: fullText, caretLocation: caretRange.location)
+    }
 
-        var cursor = caretRange.location
+    nonisolated static func wordRangeBeforeCaret(in fullText: String, caretLocation: Int) -> (CFRange, String)? {
+        let nsText = fullText as NSString
+        guard caretLocation > 0, caretLocation <= nsText.length else { return nil }
+
+        var cursor = caretLocation
         // Allow one trailing space so pressing the hotkey after Space converts the preceding word.
         if cursor > 0 && nsText.character(at: cursor - 1) == 0x20 {
             cursor -= 1
@@ -165,14 +192,14 @@ final class SelectionConverter {
             if let scalar = Unicode.Scalar(ch), CharacterSet.whitespacesAndNewlines.contains(scalar) {
                 break
             }
-            if caretRange.location - (cursor - 1) > 64 {
+            if caretLocation - (cursor - 1) > 64 {
                 return nil
             }
             cursor -= 1
         }
 
         guard wordEnd > cursor else { return nil }
-        let span = CFRange(location: cursor, length: caretRange.location - cursor)
+        let span = CFRange(location: cursor, length: caretLocation - cursor)
         let word = nsText.substring(with: NSRange(location: span.location, length: span.length))
         return (span, word)
     }

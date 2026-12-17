@@ -20,6 +20,7 @@ final class PasteboardTransaction {
 
     func capture(trigger: () -> Void) async -> String? {
         restoreTask?.cancel()
+        let hadPendingSnapshot = pendingSnapshot != nil
         let snapshot = pendingSnapshot ?? takeSnapshot()
         let beforeCount = pasteboard.changeCount
 
@@ -34,7 +35,9 @@ final class PasteboardTransaction {
             }
         }
 
-        restoreSnapshot(snapshot)
+        if pasteboard.changeCount != beforeCount || hadPendingSnapshot {
+            restoreSnapshot(snapshot)
+        }
         pendingSnapshot = nil
         return captured
     }
