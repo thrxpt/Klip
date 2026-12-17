@@ -48,10 +48,17 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
         return available
     }
 
+    private static let latinPrefixIndex: LatinPrefixIndex = .load()
+
     func warmUp() {
+        _ = Self.latinPrefixIndex
         _ = isThaiDictionaryAvailable
         _ = contains("correct", script: .latin)
         _ = contains("สวัสดี", script: .thai)
+    }
+
+    func hasLatinPrefix(_ prefix: String) -> Bool {
+        Self.latinPrefixIndex.hasPrefix(prefix)
     }
 
     func contains(_ word: String, script: Script) -> Bool {
@@ -207,5 +214,93 @@ nonisolated final class DictionaryServicesLexicon: Lexicon, @unchecked Sendable 
             return nil
         }
         return DCSCopyTextDefinition(nil, cf, CFRange(location: 0, length: length))?.takeRetainedValue() as String?
+    }
+}
+
+nonisolated private struct LatinPrefixIndex: Sendable {
+    private static let supplementalTechnicalWords: [String] = [
+        "mkdir", "rmdir", "chmod", "chown", "grpc", "kubectl", "vscode", "xcode",
+        "github", "gitlab", "iphone", "ipad", "macos", "swiftui", "uikit", "appkit",
+        "supabase", "nextjs", "nuxtjs", "nodejs", "typescript", "javascript",
+        "webpack", "eslint", "vitest", "pytest", "stderr", "stdin", "stdout",
+        "localhost", "firestore", "firebase", "klip",
+    ]
+
+    private let sortedWords: [String]
+    private let wordSet: Set<String>
+    private let isAvailable: Bool
+
+    static func load(path: String = "/usr/share/dict/words") -> LatinPrefixIndex {
+        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return LatinPrefixIndex(sortedWords: [], wordSet: [], isAvailable: false)
+        }
+        var words: [String] = []
+        words.reserveCapacity(240_000)
+        var set = Set<String>()
+        set.reserveCapacity(240_000)
+        raw.enumerateLines { line, _ in
+            let lowered = line.lowercased()
+            if !lowered.isEmpty {
+                words.append(lowered)
+                set.insert(lowered)
+            }
+        }
+        for extra in SupplementalWords.commonEnglish {
+            let lowered = extra.lowercased()
+            if set.insert(lowered).inserted {
+                words.append(lowered)
+            }
+        }
+        for extra in supplementalTechnicalWords {
+            if set.insert(extra).inserted {
+                words.append(extra)
+            }
+        }
+        words.sort()
+        return LatinPrefixIndex(sortedWords: words, wordSet: set, isAvailable: !words.isEmpty)
+    }
+
+    func hasPrefix(_ prefix: String) -> Bool {
+        guard isAvailable else { return true }
+        let lowered = prefix.lowercased()
+        guard !lowered.isEmpty else { return true }
+        if hasExactPrefix(lowered) {
+            return true
+        }
+        for suffix in ["s", "es", "ed", "er", "ing", "ly"] where lowered.hasSuffix(suffix) {
+            let stem = String(lowered.dropLast(suffix.count))
+            if stem.count >= 3 && wordSet.contains(stem) {
+                return true
+            }
+        }
+        let chars = Array(lowered)
+        if chars.count >= 5 {
+            for split in 3...(chars.count - 2) {
+                let left = String(chars[0..<split])
+                guard wordSet.contains(left) else { continue }
+                let right = String(chars[split..<chars.count])
+                if hasExactPrefix(right) {
+                    return true
+                }
+                if right.hasSuffix("s"), right.count >= 4, wordSet.contains(String(right.dropLast())) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func hasExactPrefix(_ lowered: String) -> Bool {
+        var lo = 0
+        var hi = sortedWords.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if sortedWords[mid] < lowered {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo < sortedWords.count && sortedWords[lo].hasPrefix(lowered)
     }
 }

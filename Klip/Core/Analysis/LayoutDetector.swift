@@ -195,6 +195,10 @@ nonisolated private struct OverlayLexicon: Lexicon {
     func contains(_ word: String, script: Script) -> Bool {
         custom.contains(word, script: script) || base.contains(word, script: script)
     }
+
+    func hasLatinPrefix(_ prefix: String) -> Bool {
+        custom.hasLatinPrefix(prefix) || base.hasLatinPrefix(prefix)
+    }
 }
 
 nonisolated struct LayoutDetector: Sendable {
@@ -267,11 +271,16 @@ nonisolated struct LayoutDetector: Sendable {
                 ThaiOrthography.checkPrefix(typedText)
             }
 
+            let impossibleLatinPrefix = word.layout.script == .latin &&
+                typedText.unicodeScalars.allSatisfy(ScriptProfile.isLatinLetter) &&
+                !effectiveLexicon.hasLatinPrefix(typedText)
+
             switch (prefixStructure, candidate.lexical) {
             case (.violation, .word), (.violation, .compound):
                 decision = .fix(confidence: .high)
-            case (.valid, .word) where word.strokes.count >= 5:
-                // Non-violating 5+ key prefixes require a single whole word so arbitrary splits like "diffe" -> "กรด+ดำ" never fire.
+            case (.valid, .word) where word.strokes.count >= 5 || impossibleLatinPrefix:
+                decision = .fix(confidence: .medium)
+            case (.valid, .compound(let parts)) where impossibleLatinPrefix && word.strokes.count >= 4 && isStrongMidWordThaiCompound(parts):
                 decision = .fix(confidence: .medium)
             default:
                 decision = .keep(.candidateUnknown)
@@ -284,6 +293,12 @@ nonisolated struct LayoutDetector: Sendable {
             candidate: candidate,
             explanation: buildExplanation(asTyped: asTyped, candidate: candidate, decision: decision)
         )
+    }
+
+    private func isStrongMidWordThaiCompound(_ parts: [String]) -> Bool {
+        guard parts.count >= 2 else { return false }
+        return parts.contains { $0.unicodeScalars.count >= 3 } ||
+            parts.allSatisfy { SupplementalWords.commonShortWords.contains($0) }
     }
 
     func evaluateText(

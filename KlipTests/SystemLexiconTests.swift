@@ -154,6 +154,17 @@ struct SystemLexiconTests {
             ("g-hk.0", .latinQWERTY, "เข้าใจ"),
             ("w,j", .latinQWERTY, "ไม่"),
             ("c]h;", .latinQWERTY, "แล้ว"),
+            ("wfh", .latinQWERTY, "ได้"),
+            ("dbo", .latinQWERTY, "กิน"),
+            ("gik", .latinQWERTY, "เรา"),
+            ("iyd", .latinQWERTY, "รัก"),
+            ("gvk", .latinQWERTY, "เอา"),
+            ("wfhot", .latinQWERTY, "ได้นะ"),
+            ("dbovtwi", .latinQWERTY, "กินอะไร"),
+            ("dyowx", .latinQWERTY, "กันไป"),
+            ("ovowx", .latinQWERTY, "นอนไป"),
+            ("wxdyo", .latinQWERTY, "ไปกัน"),
+            ("wxot", .latinQWERTY, "ไปนะ"),
         ])
     }
 
@@ -213,6 +224,8 @@ struct SystemLexiconTests {
             "about", "another", "different", "depend", "global", "google",
             "little", "option", "sound", "write", "morning", "local",
             "don't", "e-mail", "yes/no", "foo_bar", "https://apple.com",
+            "mkdir", "grpc", "firestore", "localhost", "stderr", "stdin",
+            "workflow", "workflows", "github", "xcode", "vscode", "supabase",
         ]
         for word in englishWords {
             var session = TypingSession(detector: det, settings: .default)

@@ -200,6 +200,13 @@ nonisolated struct CustomDictionary: Sendable, Codable, Hashable, Lexicon {
         }
     }
 
+    func hasLatinPrefix(_ prefix: String) -> Bool {
+        guard !latinIndex.isEmpty else { return false }
+        let key = Self.normalize(prefix, script: .latin)
+        guard !key.isEmpty else { return false }
+        return latinIndex.contains { $0.hasPrefix(key) }
+    }
+
     @discardableResult
     mutating func add(_ raw: String, date: Date = Date()) -> Result<Entry, ValidationError> {
         switch Self.validate(raw) {
