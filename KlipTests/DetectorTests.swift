@@ -179,6 +179,27 @@ struct DetectorTests {
         #expect(det.evaluateMidWord(customTwoChar, pair: .kedmanee, customDictionary: custom).decision == .fix(confidence: .medium))
     }
 
+    @Test func camelCaseProtectionAllowsShiftedThaiAndProtectsIdentifiers() {
+        let lex = SetLexicon(
+            thai: ["เป็น", "เย็น", "เห็น", "เด็ก", "แอร์", "เธอ", "ก๊อก", "สัญญา", "พิเศษ"],
+            latin: ["my", "var", "phone", "pad", "mac", "swift", "get", "user", "tv", "gs", "ho"],
+            strictLatinPrefixes: true
+        )
+        let det = LayoutDetector(lexicon: lex, segmenter: NLWordSegmenter())
+
+        for input in ["gxHo", "gpHo", "gsHo", "gfHd", "cviN", "gTv", "dUvd", "lyPPk", "rbgLK"] {
+            let word = TypedWord(typing: input, on: .latinQWERTY)!
+            #expect(det.evaluate(word, pair: .kedmanee).decision.shouldFix, "Expected delimiter fix for \(input)")
+            #expect(det.evaluateMidWord(word, pair: .kedmanee).decision.shouldFix, "Expected mid-word fix for \(input)")
+        }
+
+        for identifier in ["myVar", "myVa", "iPhone", "iPh", "iPad", "macOS", "SwiftUI", "getUserID"] {
+            let word = TypedWord(typing: identifier, on: .latinQWERTY)!
+            #expect(!det.evaluate(word, pair: .kedmanee).decision.shouldFix, "Must protect \(identifier)")
+            #expect(!det.evaluateMidWord(word, pair: .kedmanee).decision.shouldFix, "Must protect mid-word \(identifier)")
+        }
+    }
+
     @Test func customDictionaryValidationAndIndexBehavior() throws {
         var dict = CustomDictionary()
         #expect(dict.isEmpty)
