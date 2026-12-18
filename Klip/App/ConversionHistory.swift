@@ -24,6 +24,7 @@ final class ConversionHistory {
                     targetLayout: summary.targetLayout,
                     origin: summary.origin,
                     reverted: summary.reverted,
+                    ignoreChange: summary.ignoreChange,
                     appName: frontmostAppName,
                     explanation: summary.explanation
                 )
@@ -35,6 +36,7 @@ final class ConversionHistory {
                 $0.replacement == summary.original && $0.original == summary.replacement && !$0.reverted
             }) {
                 items[idx].reverted = true
+                items[idx].ignoreChange = summary.ignoreChange
             } else {
                 insert(summary)
             }

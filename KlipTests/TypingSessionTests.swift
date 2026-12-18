@@ -286,7 +286,7 @@ struct TypingSessionTests {
         }
         // Deleting a combining mark sets .uncertain in case the target app deletes the entire Thai cluster.
         _ = session.handle(.backspace, in: thaiCtx)
-        if case .composing(let word, _) = session.state {
+        if case .composing(let word, _, _) = session.state {
             #expect(word.integrity == .uncertain)
         } else {
             Issue.record("Expected .composing state")
@@ -315,7 +315,7 @@ struct TypingSessionTests {
         // Recover when secure input ends.
         let recoverResp = session.handle(.key(TypedKey(stroke: KeyStroke(.a))), in: ctx)
         #expect(recoverResp.disposition == .pass)
-        if case .composing(let word, _) = session.state {
+        if case .composing(let word, _, _) = session.state {
             #expect(word.strokes.count == 1)
         } else {
             Issue.record("Expected recovery to .composing with 1 stroke")
@@ -418,5 +418,127 @@ struct TypingSessionTests {
             }
         }
         #expect(didFix)
+    }
+
+    @Test func hotkeyRevertThenImmediateToggleBackUnlearnsIgnore() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            _ = session.handle(.key(key), in: ctx)
+        }
+
+        let revert = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(revert.sideEffects.contains(.learnIgnore("l;ylfu")))
+        #expect(session.settings.ignoreList.contains("l;ylfu"))
+        if case .report(.reverted(let summary)) = revert.sideEffects.last {
+            #expect(summary.ignoreChange == .learned)
+        } else {
+            Issue.record("Expected .reverted report with .learned")
+        }
+
+        let toggleBack = session.handle(.hotkey, in: ctx)
+        #expect(toggleBack.disposition == .swallow)
+        #expect(toggleBack.output == [.deleteBackward(6), .insertText("สวัสดี")])
+        #expect(toggleBack.sideEffects.contains(.unlearnIgnore("l;ylfu")))
+        #expect(!session.settings.ignoreList.contains("l;ylfu"))
+        if case .report(.manualConverted(let summary)) = toggleBack.sideEffects.last {
+            #expect(summary.ignoreChange == .unlearned)
+        } else {
+            Issue.record("Expected .manualConverted report with .unlearned")
+        }
+
+        _ = session.handle(.caretMoved, in: ctx)
+        let keys = TypedKey.typing("l;ylfu", on: .latinQWERTY)
+        for key in keys.dropLast() {
+            #expect(session.handle(.key(key), in: ctx).disposition == .pass)
+        }
+        let reFix = session.handle(.key(keys.last!), in: ctx)
+        #expect(reFix.disposition == .swallow)
+        #expect(reFix.output == [.deleteBackward(5), .insertText("สวัสดี")])
+    }
+
+    @Test func backspaceRevertThenImmediateHotkeyToggleBackUnlearnsIgnore() {
+        var settings = KlipSettings.default
+        settings.instantAutoFix = false
+        var session = TypingSession(detector: testDetector, settings: settings)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            _ = session.handle(.key(key), in: ctx)
+        }
+        _ = session.handle(.delimiter(.space), in: ctx)
+
+        let revert = session.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(revert.sideEffects.contains(.learnIgnore("l;ylfu")))
+        #expect(session.settings.ignoreList.contains("l;ylfu"))
+
+        let toggleBack = session.handle(.hotkey, in: ctx)
+        #expect(toggleBack.disposition == .swallow)
+        #expect(toggleBack.output == [.deleteBackward(6), .insertText("สวัสดี")])
+        #expect(toggleBack.sideEffects.contains(.unlearnIgnore("l;ylfu")))
+        #expect(!session.settings.ignoreList.contains("l;ylfu"))
+    }
+
+    @Test func editingAfterRevertClearsPendingUnlearn() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            _ = session.handle(.key(key), in: ctx)
+        }
+        let revert = session.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(revert.sideEffects.contains(.learnIgnore("l;ylfu")))
+        #expect(session.settings.ignoreList.contains("l;ylfu"))
+
+        _ = session.handle(.backspace, in: ctx)
+        let manualFix = session.handle(.hotkey, in: ctx)
+        #expect(!manualFix.sideEffects.contains(.unlearnIgnore("l;ylfu")))
+        #expect(session.settings.ignoreList.contains("l;ylfu"))
+    }
+
+    @Test func preExistingIgnoreIsNotReportedAsNewlyLearnedOrUnlearned() {
+        var list = IgnoreList()
+        #expect(list.add("l;ylfu", learned: false) == true)
+        #expect(list.add("l;ylfu", learned: true) == false)
+        #expect(list.entries.first?.learned == false)
+
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let ctx = enContext()
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            _ = session.handle(.key(key), in: ctx)
+        }
+        _ = session.settings.ignoreList.add("l;ylfu", learned: false)
+
+        let revert = session.handle(.hotkey, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(!revert.sideEffects.contains(.learnIgnore("l;ylfu")))
+        if case .report(.reverted(let summary)) = revert.sideEffects.last {
+            #expect(summary.ignoreChange == .none)
+        } else {
+            Issue.record("Expected .reverted report with .none")
+        }
+
+        let toggleBack = session.handle(.hotkey, in: ctx)
+        #expect(!toggleBack.sideEffects.contains(.unlearnIgnore("l;ylfu")))
+        #expect(session.settings.ignoreList.contains("l;ylfu"))
+    }
+
+    @Test func seededConversionWithPendingUnlearnRemovesIgnoreOnToggleBack() {
+        var settings = KlipSettings.default
+        _ = settings.ignoreList.add("l;ylfu", learned: true)
+        var session = TypingSession(detector: testDetector, settings: settings)
+        let ctx = enContext()
+
+        session.seedPastedConversion(
+            original: "สวัสดี",
+            replacement: "l;ylfu",
+            sourceLayout: .thaiKedmanee,
+            targetLayout: .latinQWERTY,
+            pendingUnlearn: "l;ylfu"
+        )
+
+        let toggleBack = session.handle(.hotkey, in: ctx)
+        #expect(toggleBack.sideEffects.contains(.unlearnIgnore("l;ylfu")))
+        #expect(!session.settings.ignoreList.contains("l;ylfu"))
     }
 }

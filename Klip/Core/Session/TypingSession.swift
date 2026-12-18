@@ -71,6 +71,12 @@ nonisolated enum FixOrigin: String, Sendable, Hashable, Codable {
     case manual
 }
 
+nonisolated enum IgnoreListChange: String, Sendable, Hashable, Codable {
+    case none
+    case learned
+    case unlearned
+}
+
 nonisolated struct FixSummary: Sendable, Hashable, Codable, Identifiable {
     let id: UUID
     let timestamp: Date
@@ -80,6 +86,7 @@ nonisolated struct FixSummary: Sendable, Hashable, Codable, Identifiable {
     let targetLayout: LayoutID
     let origin: FixOrigin
     var reverted: Bool
+    var ignoreChange: IgnoreListChange
     let appName: String?
     let explanation: [String]
 
@@ -92,6 +99,7 @@ nonisolated struct FixSummary: Sendable, Hashable, Codable, Identifiable {
         targetLayout: LayoutID,
         origin: FixOrigin,
         reverted: Bool = false,
+        ignoreChange: IgnoreListChange = .none,
         appName: String? = nil,
         explanation: [String] = []
     ) {
@@ -103,8 +111,24 @@ nonisolated struct FixSummary: Sendable, Hashable, Codable, Identifiable {
         self.targetLayout = targetLayout
         self.origin = origin
         self.reverted = reverted
+        self.ignoreChange = ignoreChange
         self.appName = appName
         self.explanation = explanation
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.timestamp = try c.decode(Date.self, forKey: .timestamp)
+        self.original = try c.decode(String.self, forKey: .original)
+        self.replacement = try c.decode(String.self, forKey: .replacement)
+        self.sourceLayout = try c.decode(LayoutID.self, forKey: .sourceLayout)
+        self.targetLayout = try c.decode(LayoutID.self, forKey: .targetLayout)
+        self.origin = try c.decode(FixOrigin.self, forKey: .origin)
+        self.reverted = try c.decodeIfPresent(Bool.self, forKey: .reverted) ?? false
+        self.ignoreChange = try c.decodeIfPresent(IgnoreListChange.self, forKey: .ignoreChange) ?? .none
+        self.appName = try c.decodeIfPresent(String.self, forKey: .appName)
+        self.explanation = try c.decodeIfPresent([String].self, forKey: .explanation) ?? []
     }
 }
 
@@ -124,6 +148,7 @@ nonisolated enum EngineReport: Sendable, Hashable {
 nonisolated enum SessionSideEffect: Sendable, Hashable {
     case selectInputSource(LayoutID)
     case learnIgnore(String)
+    case unlearnIgnore(String)
     case convertSelection
     case report(EngineReport)
 }
@@ -166,12 +191,13 @@ nonisolated struct FixRecord: Sendable, Hashable {
     var replacementLayout: LayoutID
     var delimiter: Delimiter?
     var origin: FixOrigin
+    var pendingUnlearn: String? = nil
 }
 
 nonisolated enum SessionState: Sendable, Hashable {
     case idle
-    case composing(TypedWord, autoFixSuppressed: Bool)
-    case committed(TypedWord, Delimiter)
+    case composing(TypedWord, autoFixSuppressed: Bool, learnedIgnore: String? = nil)
+    case committed(TypedWord, Delimiter, learnedIgnore: String? = nil)
     case fixed(FixRecord)
     case overflowing
     case suspended(SuspendReason)
@@ -246,7 +272,7 @@ nonisolated struct TypingSession: Sendable {
         case .overflowing:
             return .pass
 
-        case .composing(var existing, let wasSuppressed):
+        case .composing(var existing, let wasSuppressed, _):
             if existing.strokes.count >= Self.maxWordScalars {
                 state = .overflowing
                 return .pass
@@ -315,7 +341,7 @@ nonisolated struct TypingSession: Sendable {
             }
         }
 
-        state = .composing(word, autoFixSuppressed: suppressed)
+        state = .composing(word, autoFixSuppressed: suppressed, learnedIgnore: nil)
         return .pass
     }
 
@@ -324,21 +350,23 @@ nonisolated struct TypingSession: Sendable {
         original: String,
         replacement: String,
         sourceLayout: LayoutID,
-        targetLayout: LayoutID
+        targetLayout: LayoutID,
+        pendingUnlearn: String? = nil
     ) {
         let record = FixRecord(
             original: .text(original, layout: sourceLayout),
             replacementText: replacement,
             replacementLayout: targetLayout,
             delimiter: nil,
-            origin: .manual
+            origin: .manual,
+            pendingUnlearn: pendingUnlearn
         )
         state = .fixed(record)
     }
 
     private mutating func handleBackspace() -> SessionResponse {
         switch state {
-        case .composing(var word, let suppressed):
+        case .composing(var word, let suppressed, _):
             guard let popped = word.strokes.popLast() else {
                 state = .idle
                 return .pass
@@ -353,12 +381,12 @@ nonisolated struct TypingSession: Sendable {
                ThaiOrthography.isCombiningMark(scalar) || scalar.value == 0x0E33 {
                 word.integrity = .uncertain
             }
-            state = .composing(word, autoFixSuppressed: suppressed)
+            state = .composing(word, autoFixSuppressed: suppressed, learnedIgnore: nil)
             return .pass
 
-        case .committed(let word, let delimiter):
+        case .committed(let word, let delimiter, _):
             if delimiter == .space {
-                state = .composing(word, autoFixSuppressed: false)
+                state = .composing(word, autoFixSuppressed: false, learnedIgnore: nil)
             } else {
                 state = .idle
             }
@@ -379,11 +407,11 @@ nonisolated struct TypingSession: Sendable {
 
     private mutating func handleDelimiter(_ delimiter: Delimiter, in context: InputContext) -> SessionResponse {
         switch state {
-        case .composing(let word, let suppressed):
+        case .composing(let word, let suppressed, let learnedIgnore):
             guard context.automation == .auto,
                   !suppressed,
                   word.integrity == .exact else {
-                state = delimiter == .space ? .committed(word, delimiter) : .idle
+                state = delimiter == .space ? .committed(word, delimiter, learnedIgnore: learnedIgnore) : .idle
                 return .pass
             }
 
@@ -395,7 +423,7 @@ nonisolated struct TypingSession: Sendable {
             )
             guard case .fix(let confidence) = verdict.decision,
                   confidence >= settings.autoFixThreshold else {
-                state = delimiter == .space ? .committed(word, delimiter) : .idle
+                state = delimiter == .space ? .committed(word, delimiter, learnedIgnore: learnedIgnore) : .idle
                 return .pass
             }
 
@@ -459,11 +487,11 @@ nonisolated struct TypingSession: Sendable {
         case .fixed(let record):
             return performRevert(record, keepDelimiter: true)
 
-        case .composing(let word, _):
-            return performManualWordFix(word, delimiter: nil)
+        case .composing(let word, _, let learnedIgnore):
+            return performManualWordFix(word, delimiter: nil, learnedIgnore: learnedIgnore)
 
-        case .committed(let word, let delimiter) where delimiter == .space:
-            return performManualWordFix(word, delimiter: delimiter)
+        case .committed(let word, let delimiter, let learnedIgnore) where delimiter == .space:
+            return performManualWordFix(word, delimiter: delimiter, learnedIgnore: learnedIgnore)
 
         case .idle, .committed, .overflowing, .suspended:
             state = .idle
@@ -471,7 +499,11 @@ nonisolated struct TypingSession: Sendable {
         }
     }
 
-    private mutating func performManualWordFix(_ word: TypedWord, delimiter: Delimiter?) -> SessionResponse {
+    private mutating func performManualWordFix(
+        _ word: TypedWord,
+        delimiter: Delimiter?,
+        learnedIgnore: String?
+    ) -> SessionResponse {
         let converter = TextConverter(pair: settings.layoutPair)
         let originalText = converter.render(word.strokes, on: word.layout)
         let targetLayout = settings.layoutPair.other(than: word.layout)
@@ -487,12 +519,19 @@ nonisolated struct TypingSession: Sendable {
         if settings.switchInputSourceAfterFix {
             sideEffects.append(.selectInputSource(targetLayout))
         }
+        var ignoreChange: IgnoreListChange = .none
+        if let learnedIgnore {
+            settings.ignoreList.remove(learnedIgnore)
+            sideEffects.append(.unlearnIgnore(learnedIgnore))
+            ignoreChange = .unlearned
+        }
         let summary = FixSummary(
             original: originalText,
             replacement: replacementText,
             sourceLayout: word.layout,
             targetLayout: targetLayout,
             origin: .manual,
+            ignoreChange: ignoreChange,
             explanation: ["Manual conversion of typed word '\(originalText)' -> '\(replacementText)'"]
         )
         sideEffects.append(.report(.manualConverted(summary)))
@@ -525,9 +564,18 @@ nonisolated struct TypingSession: Sendable {
         if settings.switchInputSourceAfterFix {
             sideEffects.append(.selectInputSource(originalLayout))
         }
+        var ignoreChange: IgnoreListChange = .none
+        var newlyLearnedWord: String? = nil
         if record.origin == .auto {
-            settings.ignoreList.add(originalText, learned: true)
-            sideEffects.append(.learnIgnore(originalText))
+            if settings.ignoreList.add(originalText, learned: true) {
+                sideEffects.append(.learnIgnore(originalText))
+                ignoreChange = .learned
+                newlyLearnedWord = originalText
+            }
+        } else if let pendingUnlearn = record.pendingUnlearn {
+            settings.ignoreList.remove(pendingUnlearn)
+            sideEffects.append(.unlearnIgnore(pendingUnlearn))
+            ignoreChange = .unlearned
         }
         let summary = FixSummary(
             original: record.replacementText,
@@ -536,6 +584,7 @@ nonisolated struct TypingSession: Sendable {
             targetLayout: originalLayout,
             origin: record.origin,
             reverted: true,
+            ignoreChange: ignoreChange,
             explanation: ["Reverted '\(record.replacementText)' back to '\(originalText)'"]
         )
         sideEffects.append(.report(.reverted(summary)))
@@ -543,9 +592,9 @@ nonisolated struct TypingSession: Sendable {
         switch record.original {
         case .typed(let word):
             if keepDelimiter && record.delimiter == .space {
-                state = .committed(word, .space)
+                state = .committed(word, .space, learnedIgnore: newlyLearnedWord)
             } else {
-                state = .composing(word, autoFixSuppressed: true)
+                state = .composing(word, autoFixSuppressed: true, learnedIgnore: newlyLearnedWord)
             }
         case .text:
             state = .fixed(FixRecord(
@@ -553,7 +602,8 @@ nonisolated struct TypingSession: Sendable {
                 replacementText: originalText,
                 replacementLayout: originalLayout,
                 delimiter: keepDelimiter ? record.delimiter : nil,
-                origin: .manual
+                origin: .manual,
+                pendingUnlearn: newlyLearnedWord
             ))
         }
 

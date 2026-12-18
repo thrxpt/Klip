@@ -69,6 +69,7 @@ final class AppModel {
 
     private let selectionConverter = SelectionConverter()
     private let popup = ConversionPopupController()
+    private let autoLearnNotifier: any AutoLearnNotifying
     private let engineFactory: EngineFactory
     private let engineStartRetryDelays: [Duration]
     private var engine: (any LiveEngineControlling)?
@@ -141,12 +142,20 @@ final class AppModel {
         engineStartRetryDelays: [Duration] = AppModel.defaultEngineStartRetryDelays,
         thaiDictionaryChecker: (@Sendable () -> Bool)? = nil,
         thaiDictionaryPollInterval: Duration = AppModel.defaultThaiDictionaryPollInterval,
-        thaiDictionaryMaxPollAttempts: Int = AppModel.defaultThaiDictionaryMaxPollAttempts
+        thaiDictionaryMaxPollAttempts: Int = AppModel.defaultThaiDictionaryMaxPollAttempts,
+        autoLearnNotifier: (any AutoLearnNotifying)? = nil
     ) {
         self.settings = settings
         self.permissions = permissions
         self.engineFactory = engineFactory
         self.engineStartRetryDelays = engineStartRetryDelays
+        if let autoLearnNotifier {
+            self.autoLearnNotifier = autoLearnNotifier
+        } else if startServices && !Self.isRunningUnderTests {
+            self.autoLearnNotifier = AutoLearnNotifier()
+        } else {
+            self.autoLearnNotifier = NoOpAutoLearnNotifier()
+        }
         let resolvedChecker: (@Sendable () -> Bool)?
         if !startServices {
             resolvedChecker = nil
@@ -163,6 +172,9 @@ final class AppModel {
             maxPollAttempts: thaiDictionaryMaxPollAttempts
         )
         self.launchAtLogin = loginItem.isEnabled
+        self.autoLearnNotifier.onUndoIgnore = { [weak self] word in
+            self?.removeIgnoredWord(word)
+        }
 
         guard startServices else {
             return
@@ -365,6 +377,7 @@ final class AppModel {
 
     func removeIgnoredWord(_ text: String) {
         settings.mutate { $0.ignoreList.remove(text) }
+        autoLearnNotifier.cancelNotification(forWord: text)
     }
 
     @discardableResult
@@ -467,7 +480,11 @@ final class AppModel {
             }
 
         case .learnIgnore(let text):
-            settings.mutate { $0.ignoreList.add(text, learned: true) }
+            settings.mutate { _ = $0.ignoreList.add(text, learned: true) }
+
+        case .unlearnIgnore(let text):
+            settings.mutate { $0.ignoreList.remove(text) }
+            autoLearnNotifier.cancelNotification(forWord: text)
 
         case .convertSelection:
             let appName = frontmostApps.current?.name
@@ -486,11 +503,13 @@ final class AppModel {
                 }
             case .convertedViaCaretAX(let rawSummary), .convertedViaPaste(let rawSummary):
                 let summary = finalizeSelectionSummary(rawSummary, appName: appName)
+                let pendingUnlearn: String? = (summary.reverted && summary.ignoreChange == .learned) ? summary.replacement : nil
                 engine?.seedPastedConversion(
                     original: rawSummary.original,
                     replacement: rawSummary.replacement,
                     sourceLayout: rawSummary.sourceLayout,
-                    targetLayout: rawSummary.targetLayout
+                    targetLayout: rawSummary.targetLayout,
+                    pendingUnlearn: pendingUnlearn
                 )
                 if settings.value.showConversionPopup && !isRunningUnderTests {
                     popup.show(summary, hotkeyDisplay: settings.value.convertHotkey.displayString)
@@ -505,7 +524,17 @@ final class AppModel {
         case .report(let report):
             history.record(report, frontmostAppName: frontmostApps.current?.name)
             switch report {
-            case .autoFixed(let summary), .manualConverted(let summary), .reverted(let summary):
+            case .reverted(let summary):
+                if summary.ignoreChange == .learned && settings.value.notifyOnAutoLearn {
+                    autoLearnNotifier.notifyAutoLearned(word: summary.replacement, replacement: summary.original)
+                }
+                if settings.value.showConversionPopup && !isRunningUnderTests {
+                    popup.show(summary, hotkeyDisplay: settings.value.convertHotkey.displayString)
+                }
+                if engine != nil {
+                    refreshPassiveStatus()
+                }
+            case .autoFixed(let summary), .manualConverted(let summary):
                 if settings.value.showConversionPopup && !isRunningUnderTests {
                     popup.show(summary, hotkeyDisplay: settings.value.convertHotkey.displayString)
                 }
@@ -523,25 +552,55 @@ final class AppModel {
         let repTrimmed = summary.replacement.trimmingCharacters(in: .whitespacesAndNewlines)
         if let latest = history.items.first,
            latest.origin == .auto,
-           !latest.reverted,
-           Date().timeIntervalSince(latest.timestamp) <= 30,
-           latest.replacement.trimmingCharacters(in: .whitespacesAndNewlines) == origTrimmed,
-           latest.original.trimmingCharacters(in: .whitespacesAndNewlines) == repTrimmed {
-            settings.mutate { $0.ignoreList.add(latest.original, learned: true) }
-            let revertedSummary = FixSummary(
-                id: summary.id,
-                timestamp: summary.timestamp,
-                original: summary.original,
-                replacement: summary.replacement,
-                sourceLayout: summary.sourceLayout,
-                targetLayout: summary.targetLayout,
-                origin: .auto,
-                reverted: true,
-                appName: appName,
-                explanation: summary.explanation
-            )
-            history.record(.reverted(revertedSummary), frontmostAppName: appName)
-            return revertedSummary
+           Date().timeIntervalSince(latest.timestamp) <= 30 {
+            let latestOrig = latest.original.trimmingCharacters(in: .whitespacesAndNewlines)
+            let latestRep = latest.replacement.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !latest.reverted,
+               latestRep == origTrimmed,
+               latestOrig == repTrimmed {
+                var newlyLearned = false
+                settings.mutate { newlyLearned = $0.ignoreList.add(latest.original, learned: true) }
+                if newlyLearned && settings.value.notifyOnAutoLearn {
+                    autoLearnNotifier.notifyAutoLearned(word: latest.original, replacement: latest.replacement)
+                }
+                let revertedSummary = FixSummary(
+                    id: summary.id,
+                    timestamp: summary.timestamp,
+                    original: summary.original,
+                    replacement: summary.replacement,
+                    sourceLayout: summary.sourceLayout,
+                    targetLayout: summary.targetLayout,
+                    origin: .auto,
+                    reverted: true,
+                    ignoreChange: newlyLearned ? .learned : .none,
+                    appName: appName,
+                    explanation: summary.explanation
+                )
+                history.record(.reverted(revertedSummary), frontmostAppName: appName)
+                return revertedSummary
+            }
+            if latest.reverted,
+               latest.ignoreChange == .learned,
+               latestOrig == origTrimmed,
+               latestRep == repTrimmed {
+                settings.mutate { $0.ignoreList.remove(latest.original) }
+                autoLearnNotifier.cancelNotification(forWord: latest.original)
+                let unlearnedSummary = FixSummary(
+                    id: summary.id,
+                    timestamp: summary.timestamp,
+                    original: summary.original,
+                    replacement: summary.replacement,
+                    sourceLayout: summary.sourceLayout,
+                    targetLayout: summary.targetLayout,
+                    origin: .manual,
+                    reverted: false,
+                    ignoreChange: .unlearned,
+                    appName: appName,
+                    explanation: summary.explanation
+                )
+                history.recordSelection(unlearnedSummary)
+                return unlearnedSummary
+            }
         }
 
         history.recordSelection(summary)
