@@ -37,8 +37,26 @@ nonisolated protocol LiveEngineControlling: AnyObject, Sendable {
         original: String,
         replacement: String,
         sourceLayout: LayoutID,
-        targetLayout: LayoutID
+        targetLayout: LayoutID,
+        pendingUnlearn: String?
     )
+}
+
+nonisolated extension LiveEngineControlling {
+    func seedPastedConversion(
+        original: String,
+        replacement: String,
+        sourceLayout: LayoutID,
+        targetLayout: LayoutID
+    ) {
+        seedPastedConversion(
+            original: original,
+            replacement: replacement,
+            sourceLayout: sourceLayout,
+            targetLayout: targetLayout,
+            pendingUnlearn: nil
+        )
+    }
 }
 
 /// Runs CGEventTap and TypingSession strictly confined to one dedicated `klip.tap` RunLoop thread.
@@ -196,14 +214,16 @@ nonisolated final class LiveEngine: LiveEngineControlling, @unchecked Sendable {
         original: String,
         replacement: String,
         sourceLayout: LayoutID,
-        targetLayout: LayoutID
+        targetLayout: LayoutID,
+        pendingUnlearn: String? = nil
     ) {
         performOnTapLoop { engine in
             engine.session.seedPastedConversion(
                 original: original,
                 replacement: replacement,
                 sourceLayout: sourceLayout,
-                targetLayout: targetLayout
+                targetLayout: targetLayout,
+                pendingUnlearn: pendingUnlearn
             )
         }
     }

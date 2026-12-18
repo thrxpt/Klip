@@ -94,13 +94,16 @@ nonisolated struct IgnoreList: Sendable, Codable, Hashable {
         return entries.contains { $0.text == key }
     }
 
-    mutating func add(_ text: String, learned: Bool, date: Date = Date()) {
+    @discardableResult
+    mutating func add(_ text: String, learned: Bool, date: Date = Date()) -> Bool {
         let key = Self.normalize(text)
-        guard !key.isEmpty else { return }
+        guard !key.isEmpty else { return false }
         if let idx = entries.firstIndex(where: { $0.text == key }) {
             entries[idx] = Entry(text: key, learned: entries[idx].learned && learned, date: date)
+            return false
         } else {
             entries.insert(Entry(text: key, learned: learned, date: date), at: 0)
+            return true
         }
     }
 
@@ -325,6 +328,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
     var autoFixEnabled: Bool = true
     var instantAutoFix: Bool = true
     var showConversionPopup: Bool = true
+    var notifyOnAutoLearn: Bool = true
     var autoFixThreshold: Confidence = .medium
     var revertOnBackspace: Bool = true
     var switchInputSourceAfterFix: Bool = true
@@ -342,6 +346,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         autoFixEnabled: Bool = true,
         instantAutoFix: Bool = true,
         showConversionPopup: Bool = true,
+        notifyOnAutoLearn: Bool = true,
         autoFixThreshold: Confidence = .medium,
         revertOnBackspace: Bool = true,
         switchInputSourceAfterFix: Bool = true,
@@ -356,6 +361,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         self.autoFixEnabled = autoFixEnabled
         self.instantAutoFix = instantAutoFix
         self.showConversionPopup = showConversionPopup
+        self.notifyOnAutoLearn = notifyOnAutoLearn
         self.autoFixThreshold = autoFixThreshold
         self.revertOnBackspace = revertOnBackspace
         self.switchInputSourceAfterFix = switchInputSourceAfterFix
@@ -373,6 +379,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         self.autoFixEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoFixEnabled) ?? true
         self.instantAutoFix = try c.decodeIfPresent(Bool.self, forKey: .instantAutoFix) ?? true
         self.showConversionPopup = try c.decodeIfPresent(Bool.self, forKey: .showConversionPopup) ?? true
+        self.notifyOnAutoLearn = try c.decodeIfPresent(Bool.self, forKey: .notifyOnAutoLearn) ?? true
         self.autoFixThreshold = try c.decodeIfPresent(Confidence.self, forKey: .autoFixThreshold) ?? .medium
         self.revertOnBackspace = try c.decodeIfPresent(Bool.self, forKey: .revertOnBackspace) ?? true
         self.switchInputSourceAfterFix = try c.decodeIfPresent(Bool.self, forKey: .switchInputSourceAfterFix) ?? true
