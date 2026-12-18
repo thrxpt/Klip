@@ -95,6 +95,11 @@ struct GeneralSettingsView: View {
                     }
                     .controlSize(.small)
                 }
+
+                Toggle("Notify when a word is auto-ignored", isOn: Binding(
+                    get: { model.settings.value.notifyOnAutoLearn },
+                    set: { enabled in model.settings.mutate { $0.notifyOnAutoLearn = enabled } }
+                ))
             }
 
             Section("Shortcut & Keyboard") {

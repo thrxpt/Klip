@@ -117,8 +117,13 @@ struct AppModelLifecycleTests {
             original: String,
             replacement: String,
             sourceLayout: LayoutID,
-            targetLayout: LayoutID
+            targetLayout: LayoutID,
+            pendingUnlearn: String?
         ) {}
+
+        func emit(_ effect: SessionSideEffect) {
+            continuation.yield(effect)
+        }
     }
 
     private func makeHarness(
@@ -418,5 +423,107 @@ struct AppModelLifecycleTests {
         harness.model.refreshOnSettingsOpen()
         try? await Task.sleep(for: .milliseconds(60))
         #expect(state.callCount == 1)
+    }
+
+    @MainActor
+    private final class SpyAutoLearnNotifier: AutoLearnNotifying {
+        var onUndoIgnore: (@MainActor (String) -> Void)?
+        var notified: [(word: String, replacement: String)] = []
+        var cancelled: [String] = []
+
+        func notifyAutoLearned(word: String, replacement: String) {
+            notified.append((word: word, replacement: replacement))
+        }
+
+        func cancelNotification(forWord word: String) {
+            cancelled.append(word)
+        }
+    }
+
+    @Test func autoLearnNotificationFiresRespectsSettingAndSupportsUndoAndUnlearn() async {
+        let spy = SpyAutoLearnNotifier()
+        let engineBox = OSAllocatedUnfairLock<FakeLiveEngine?>(initialState: nil)
+        let trust = MockTrustState(trusted: true)
+        let tracker = FakeEngineTracker()
+        let suiteName = "thrxpt.Klip.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let settings = SettingsStore(defaults: defaults)
+        let permissions = PermissionMonitor(
+            trustChecker: { _ in trust.trusted },
+            settingsOpener: {},
+            authPromptWindowCounter: { 0 },
+            pollInterval: .milliseconds(15),
+            promptFallbackDelay: .milliseconds(50)
+        )
+        let model = AppModel(
+            startServices: true,
+            settings: settings,
+            permissions: permissions,
+            engineFactory: { _, _, _, _, _ in
+                let fake = FakeLiveEngine(tracker: tracker)
+                engineBox.withLock { $0 = fake }
+                return fake
+            },
+            autoLearnNotifier: spy
+        )
+        defer {
+            model.stopEngine()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let fake = engineBox.withLock { $0 }!
+        let learnedRevert = FixSummary(
+            original: "สวัสดี",
+            replacement: "l;ylfu",
+            sourceLayout: .thaiKedmanee,
+            targetLayout: .latinQWERTY,
+            origin: .auto,
+            reverted: true,
+            ignoreChange: .learned
+        )
+
+        fake.emit(.learnIgnore("l;ylfu"))
+        fake.emit(.report(.reverted(learnedRevert)))
+
+        let notifiedFirst = await waitUntil(timeout: .seconds(1)) {
+            spy.notified.count == 1 && model.settings.value.ignoreList.contains("l;ylfu")
+        }
+        #expect(notifiedFirst)
+        #expect(spy.notified.first?.word == "l;ylfu")
+        #expect(spy.notified.first?.replacement == "สวัสดี")
+
+        fake.emit(.unlearnIgnore("l;ylfu"))
+        let unlearned = await waitUntil(timeout: .seconds(1)) {
+            !model.settings.value.ignoreList.contains("l;ylfu") && spy.cancelled == ["l;ylfu"]
+        }
+        #expect(unlearned)
+
+        model.settings.mutate { $0.notifyOnAutoLearn = false }
+        fake.emit(.learnIgnore("8iy["))
+        fake.emit(.report(.reverted(FixSummary(
+            original: "ครับ",
+            replacement: "8iy[",
+            sourceLayout: .thaiKedmanee,
+            targetLayout: .latinQWERTY,
+            origin: .auto,
+            reverted: true,
+            ignoreChange: .learned
+        ))))
+        let learnedSecond = await waitUntil(timeout: .seconds(1)) {
+            model.settings.value.ignoreList.contains("8iy[")
+        }
+        #expect(learnedSecond)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(spy.notified.count == 1)
+
+        spy.onUndoIgnore?("8iy[")
+        #expect(!model.settings.value.ignoreList.contains("8iy["))
+        #expect(spy.cancelled.last == "8iy[")
+    }
+
+    @Test func settingsDecodeDefaultsNotifyOnAutoLearnToTrue() throws {
+        let json = Data(#"{"schemaVersion": 3}"#.utf8)
+        let decoded = try JSONDecoder().decode(KlipSettings.self, from: json)
+        #expect(decoded.notifyOnAutoLearn == true)
     }
 }

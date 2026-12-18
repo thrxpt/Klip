@@ -174,13 +174,16 @@ private struct ConversionPopupView: View {
 
     private var subtitleText: String {
         if summary.reverted {
-            if summary.origin == .auto {
+            if summary.ignoreChange == .learned {
                 return "Reverted & ignored · \(hotkeyDisplay) to switch"
             }
             return "Reverted · \(hotkeyDisplay) to switch"
         }
         if summary.origin == .auto {
             return "Auto-fixed · \(hotkeyDisplay) to revert"
+        }
+        if summary.ignoreChange == .unlearned {
+            return "Switched & unignored · \(hotkeyDisplay) to toggle"
         }
         return "Switched · \(hotkeyDisplay) to toggle"
     }
