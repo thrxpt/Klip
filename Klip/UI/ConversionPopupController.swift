@@ -162,6 +162,9 @@ private struct ConversionPopupView: View {
         if summary.reverted {
             return "arrow.uturn.backward.circle.fill"
         }
+        if summary.kind == .typoCorrection {
+            return "sparkles"
+        }
         return summary.origin == .auto ? "arrow.left.arrow.right.circle.fill" : "keyboard"
     }
 
@@ -180,7 +183,8 @@ private struct ConversionPopupView: View {
             return "Reverted · \(hotkeyDisplay) to switch"
         }
         if summary.origin == .auto {
-            return "Auto-fixed · \(hotkeyDisplay) to revert"
+            let prefix = summary.kind == .typoCorrection ? "Typo fixed" : "Auto-fixed"
+            return "\(prefix) · \(hotkeyDisplay) to revert"
         }
         if summary.ignoreChange == .unlearned {
             return "Switched & unignored · \(hotkeyDisplay) to toggle"

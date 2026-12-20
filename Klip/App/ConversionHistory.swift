@@ -23,6 +23,7 @@ final class ConversionHistory {
                     sourceLayout: summary.sourceLayout,
                     targetLayout: summary.targetLayout,
                     origin: summary.origin,
+                    kind: summary.kind,
                     reverted: summary.reverted,
                     ignoreChange: summary.ignoreChange,
                     appName: frontmostAppName,

@@ -327,6 +327,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
     var schemaVersion: Int = 3
     var autoFixEnabled: Bool = true
     var instantAutoFix: Bool = true
+    var typoAutoFixEnabled: Bool = true
     var showConversionPopup: Bool = true
     var notifyOnAutoLearn: Bool = true
     var autoFixThreshold: Confidence = .medium
@@ -345,6 +346,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         schemaVersion: Int = 3,
         autoFixEnabled: Bool = true,
         instantAutoFix: Bool = true,
+        typoAutoFixEnabled: Bool = true,
         showConversionPopup: Bool = true,
         notifyOnAutoLearn: Bool = true,
         autoFixThreshold: Confidence = .medium,
@@ -360,6 +362,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         self.schemaVersion = schemaVersion
         self.autoFixEnabled = autoFixEnabled
         self.instantAutoFix = instantAutoFix
+        self.typoAutoFixEnabled = typoAutoFixEnabled
         self.showConversionPopup = showConversionPopup
         self.notifyOnAutoLearn = notifyOnAutoLearn
         self.autoFixThreshold = autoFixThreshold
@@ -378,6 +381,7 @@ nonisolated struct KlipSettings: Sendable, Codable, Hashable {
         self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 3
         self.autoFixEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoFixEnabled) ?? true
         self.instantAutoFix = try c.decodeIfPresent(Bool.self, forKey: .instantAutoFix) ?? true
+        self.typoAutoFixEnabled = try c.decodeIfPresent(Bool.self, forKey: .typoAutoFixEnabled) ?? true
         self.showConversionPopup = try c.decodeIfPresent(Bool.self, forKey: .showConversionPopup) ?? true
         self.notifyOnAutoLearn = try c.decodeIfPresent(Bool.self, forKey: .notifyOnAutoLearn) ?? true
         self.autoFixThreshold = try c.decodeIfPresent(Confidence.self, forKey: .autoFixThreshold) ?? .medium
