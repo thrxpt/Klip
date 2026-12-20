@@ -421,6 +421,7 @@ struct SystemLexiconTests {
         #expect(lexicon.contains("correct", script: .latin))
     }
 
+    @MainActor
     @Test func systemTypoCorrectorFixesRealEnglishAndThaiTypos() throws {
         let lexicon = DictionaryServicesLexicon.shared
         lexicon.warmUp()
