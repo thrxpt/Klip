@@ -93,7 +93,16 @@ nonisolated final class LiveEngine: LiveEngineControlling, @unchecked Sendable {
         activeLayout: LayoutID?
     ) {
         let detector = LayoutDetector(lexicon: lexicon, segmenter: segmenter)
-        self.session = TypingSession(detector: detector, settings: settings)
+        let typoCorrector = TypoCorrector(
+            lexicon: lexicon,
+            segmenter: segmenter,
+            suggester: SystemTypoSuggester()
+        )
+        self.session = TypingSession(
+            detector: detector,
+            typoCorrector: typoCorrector,
+            settings: settings
+        )
         self.frontmost = frontmost
         self.pushedLayout = activeLayout
 

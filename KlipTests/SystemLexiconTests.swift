@@ -420,4 +420,33 @@ struct SystemLexiconTests {
         #expect(!lexicon.contains("สวัสดี", script: .thai))
         #expect(lexicon.contains("correct", script: .latin))
     }
+
+    @Test func systemTypoCorrectorFixesRealEnglishAndThaiTypos() throws {
+        let lexicon = DictionaryServicesLexicon.shared
+        lexicon.warmUp()
+        let suggester = SystemTypoSuggester()
+        let corrector = TypoCorrector(
+            lexicon: lexicon,
+            segmenter: NLWordSegmenter(),
+            suggester: suggester
+        )
+
+        for (typed, expected) in [("teh", "the"), ("wrold", "world"), ("hrllo", "hello"), ("definately", "definitely")] {
+            let word = try #require(TypedWord(typing: typed, on: .latinQWERTY))
+            let verdict = corrector.evaluate(word)
+            #expect(verdict.decision.shouldFix, "Expected fix for \(typed)")
+            #expect(verdict.candidate == expected, "Expected \(expected) for \(typed), got \(String(describing: verdict.candidate))")
+        }
+
+        #expect(suggester.suggestions(for: "สัวสดี", script: .thai).isEmpty)
+
+        if lexicon.isThaiDictionaryAvailable {
+            for (typed, expected) in [("สัวสดี", "สวัสดี"), ("คัรบ", "ครับ"), ("สวัสดร", "สวัสดี")] {
+                let word = try #require(TypedWord(typing: typed, on: .thaiKedmanee))
+                let verdict = corrector.evaluate(word)
+                #expect(verdict.decision.shouldFix, "Expected Thai fix for \(typed)")
+                #expect(verdict.candidate == expected, "Expected \(expected) for \(typed), got \(String(describing: verdict.candidate))")
+            }
+        }
+    }
 }

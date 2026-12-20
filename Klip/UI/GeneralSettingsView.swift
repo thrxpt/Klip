@@ -79,6 +79,19 @@ struct GeneralSettingsView: View {
                 }
                 .disabled(!model.settings.value.autoFixEnabled)
 
+                Toggle(isOn: Binding(
+                    get: { model.settings.value.typoAutoFixEnabled },
+                    set: { enabled in model.settings.mutate { $0.typoAutoFixEnabled = enabled } }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-fix fast-typing typos")
+                        Text("Corrects swapped or adjacent keys in Thai and English on Space")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!model.settings.value.autoFixEnabled)
+
                 Toggle("Switch keyboard layout after fixing", isOn: Binding(
                     get: { model.settings.value.switchInputSourceAfterFix },
                     set: { enabled in model.settings.mutate { $0.switchInputSourceAfterFix = enabled } }
