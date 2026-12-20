@@ -6,21 +6,132 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      bump:
+        description: 'Version bump (auto recommends from commits since the latest tag)'
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - patch
+          - minor
+          - major
       version:
-        description: 'Release version without leading v (e.g. 1.0.0)'
-        required: true
+        description: 'Optional explicit version override (e.g. 1.0.0 or 1.0.0-beta.1). Overrides bump.'
+        required: false
         type: string
-
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+        default: ''
+      dry_run:
+        description: 'Preview recommended version, commits, and release notes without building or publishing'
+        required: false
+        type: boolean
+        default: false
+      draft:
+        description: 'Create/update a draft release (skips Sparkle appcast and Homebrew tap)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+      bump_applied: ${{ steps.plan.outputs.bump_applied }}
+      bump_reason: ${{ steps.plan.outputs.bump_reason }}
+      is_prerelease: ${{ steps.plan.outputs.is_prerelease }}
+      is_draft: ${{ steps.plan.outputs.is_draft }}
+      should_release: ${{ steps.plan.outputs.should_release }}
+      publish_channels: ${{ steps.plan.outputs.publish_channels }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release plan
+        id: plan
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          ARGS=(
+            --event-name "$EVENT_NAME"
+            --bump "${INPUT_BUMP:-auto}"
+            --version "${INPUT_VERSION:-}"
+            --dry-run="${INPUT_DRY_RUN:-false}"
+            --draft="${INPUT_DRAFT:-false}"
+          )
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            ARGS+=(--tag "$REF_NAME")
+          fi
+          python3 ./scripts/next-version.py "${ARGS[@]}" --github-output "$GITHUB_OUTPUT" --format text
+
+      - name: Preview generated release notes
+        if: inputs.dry_run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          PREVIEW_FILE="${RUNNER_TEMP}/release-notes-preview.md"
+          if gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            -f target_commitish="$GITHUB_SHA" \
+            --jq '.body' > "$PREVIEW_FILE" 2>/dev/null && [[ -s "$PREVIEW_FILE" ]]; then
+            echo "preview_file=${PREVIEW_FILE}" >> "$GITHUB_OUTPUT"
+          else
+            rm -f "$PREVIEW_FILE"
+            echo "No generated release notes preview available."
+          fi
+        id: preview
+
+      - name: Write plan summary
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          REF_NAME: ${{ github.ref_name }}
+          PREVIEW_FILE: ${{ steps.preview.outputs.preview_file }}
+        run: |
+          ARGS=(
+            --event-name "$EVENT_NAME"
+            --bump "${INPUT_BUMP:-auto}"
+            --version "${INPUT_VERSION:-}"
+            --dry-run="${INPUT_DRY_RUN:-false}"
+            --draft="${INPUT_DRAFT:-false}"
+            --github-step-summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            ARGS+=(--tag "$REF_NAME")
+          fi
+          if [[ -n "$PREVIEW_FILE" && -f "$PREVIEW_FILE" ]]; then
+            ARGS+=(--notes-file "$PREVIEW_FILE")
+          fi
+          python3 ./scripts/next-version.py "${ARGS[@]}" >/dev/null
+
   release:
+    needs: plan
+    if: needs.plan.outputs.should_release == 'true'
     runs-on: xcode-27
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.plan.outputs.tag }}
+      cancel-in-progress: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -29,37 +140,6 @@ jobs:
 
       - name: Select Xcode
         run: ./scripts/select-xcode.sh
-
-      - name: Resolve version
-        id: version
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            VERSION="${INPUT_VERSION#v}"
-            TAG="v${VERSION}"
-          else
-            TAG="${GITHUB_REF_NAME}"
-            VERSION="${TAG#v}"
-          fi
-
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Error: invalid version '${VERSION}' from ref/input" >&2
-            exit 1
-          fi
-
-          IS_PRERELEASE="false"
-          if [[ "$VERSION" == *-* ]]; then
-            IS_PRERELEASE="true"
-          fi
-
-          {
-            echo "version=${VERSION}"
-            echo "tag=${TAG}"
-            echo "is_prerelease=${IS_PRERELEASE}"
-          } >> "$GITHUB_OUTPUT"
 
       - name: Configure release code signing
         id: signing
@@ -124,8 +204,9 @@ jobs:
           echo "Configured release signing mode: ${SIGNING_MODE}"
 
       - name: Build, test, and package DMG
+        id: build
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
           BUILD_NUMBER: ${{ github.run_number }}
           SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
           CODE_SIGN_KEYCHAIN: ${{ steps.signing.outputs.keychain_path }}
@@ -142,12 +223,13 @@ jobs:
           ./scripts/release.sh "$VERSION" \
             --build-number "$BUILD_NUMBER" \
             --output-dir build/release
+          echo "sha256=$(awk '{print $1}' build/release/SHA256SUMS.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Prepare release notes
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
           SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
         run: |
           SHA256="$(awk '{print $1}' build/release/SHA256SUMS.txt)"
@@ -253,16 +335,18 @@ jobs:
           fi
 
       - name: Generate Sparkle appcast
-        if: steps.version.outputs.is_prerelease != 'true'
+        id: appcast
+        if: needs.plan.outputs.publish_channels == 'true'
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
           PUBLIC_KEY="$(plutil -extract SUPublicEDKey raw Config/Info.plist 2>/dev/null || true)"
           if [[ -z "${SPARKLE_PRIVATE_KEY}" ]]; then
             if [[ -z "${PUBLIC_KEY}" ]]; then
               echo "::warning::SPARKLE_PRIVATE_KEY secret is not set and Config/Info.plist SUPublicEDKey is empty; skipping Sparkle appcast.xml generation."
+              echo "status=skipped (no Sparkle key)" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "Error: SUPublicEDKey is set in Config/Info.plist, so SPARKLE_PRIVATE_KEY secret is required to generate appcast.xml" >&2
@@ -277,13 +361,16 @@ jobs:
             --output "build/release/appcast.xml" \
             --notes-file "build/release/SPARKLE_NOTES.md" \
             --previous-appcast-url "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml"
+          echo "status=published" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
-          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.plan.outputs.is_prerelease }}
+          IS_DRAFT: ${{ needs.plan.outputs.is_draft }}
         run: |
           DMG_FILE="build/release/Klip-${VERSION}.dmg"
           RELEASE_ASSETS=("$DMG_FILE" "build/release/SHA256SUMS.txt")
@@ -296,24 +383,31 @@ jobs:
             gh release edit "$TAG" \
               --title "Klip ${TAG}" \
               --notes-file build/release/RELEASE_NOTES.md \
-              --prerelease="$IS_PRERELEASE"
+              --prerelease="$IS_PRERELEASE" \
+              --draft="$IS_DRAFT"
           else
             gh release create "$TAG" \
               "${RELEASE_ASSETS[@]}" \
               --target "$GITHUB_SHA" \
               --title "Klip ${TAG}" \
               --notes-file build/release/RELEASE_NOTES.md \
-              --prerelease="$IS_PRERELEASE"
+              --prerelease="$IS_PRERELEASE" \
+              --draft="$IS_DRAFT"
           fi
 
+          RELEASE_URL="$(gh release view "$TAG" --json url --jq '.url')"
+          echo "url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
+
       - name: Update Homebrew tap
-        if: steps.version.outputs.is_prerelease != 'true'
+        id: homebrew
+        if: needs.plan.outputs.publish_channels == 'true'
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
             echo "::warning::HOMEBREW_TAP_TOKEN secret is not set; skipping thrxpt/homebrew-tap update."
+            echo "status=skipped (no token)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -339,6 +433,7 @@ jobs:
 
           if git -C "$TAP_DIR" diff --quiet Casks/klip.rb; then
             echo "Homebrew cask is already up to date."
+            echo "status=already up to date" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -348,6 +443,51 @@ jobs:
           git -C "$TAP_DIR" commit -m "chore(klip): update to ${VERSION}"
           git -C "$TAP_DIR" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
             push origin HEAD:main
+          echo "status=updated" >> "$GITHUB_OUTPUT"
+
+      - name: Write release summary
+        if: always()
+        shell: bash
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
+          BUMP_APPLIED: ${{ needs.plan.outputs.bump_applied }}
+          BUMP_REASON: ${{ needs.plan.outputs.bump_reason }}
+          IS_DRAFT: ${{ needs.plan.outputs.is_draft }}
+          IS_PRERELEASE: ${{ needs.plan.outputs.is_prerelease }}
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+          RELEASE_URL: ${{ steps.publish.outputs.url }}
+          APPCAST_STATUS: ${{ steps.appcast.outputs.status }}
+          HOMEBREW_STATUS: ${{ steps.homebrew.outputs.status }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [[ "$IS_DRAFT" == "true" ]]; then
+            SKIP_REASON="skipped (draft)"
+          elif [[ "$IS_PRERELEASE" == "true" ]]; then
+            SKIP_REASON="skipped (prerelease)"
+          else
+            SKIP_REASON="not run"
+          fi
+          {
+            echo "## Release Result: ${TAG} (${JOB_STATUS})"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Previous tag | \`${PREVIOUS_TAG:-(none)}\` |"
+            echo "| Version | \`${VERSION}\` (\`${BUMP_APPLIED}\`: ${BUMP_REASON}) |"
+            echo "| Signing | \`${SIGNING_MODE:-unknown}\` |"
+            echo "| DMG | \`Klip-${VERSION}.dmg\` |"
+            if [[ -n "$SHA256" ]]; then
+              echo "| SHA256 | \`${SHA256}\` |"
+            fi
+            if [[ -n "$RELEASE_URL" ]]; then
+              echo "| GitHub Release | [Klip ${TAG}](${RELEASE_URL}) |"
+            fi
+            echo "| Sparkle appcast | ${APPCAST_STATUS:-$SKIP_REASON} |"
+            echo "| Homebrew tap | ${HOMEBREW_STATUS:-$SKIP_REASON} |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up temporary signing keychain
         if: always()
