@@ -3,7 +3,7 @@ import Foundation
 import os
 
 nonisolated final class SystemTypoSuggester: TypoSuggester, @unchecked Sendable {
-    private let lock = OSAllocatedUnfairLock()
+    private static let mainThreadTimeout: DispatchTimeInterval = .milliseconds(50)
 
     init() {}
 
@@ -12,41 +12,62 @@ nonisolated final class SystemTypoSuggester: TypoSuggester, @unchecked Sendable 
         let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 3 else { return [] }
 
-        return lock.withLock {
-            let checker = NSSpellChecker.shared
-            let range = NSRange(location: 0, length: (trimmed as NSString).length)
-            let misspelled = checker.checkSpelling(
-                of: trimmed,
-                startingAt: 0,
-                language: "en",
-                wrap: false,
-                inSpellDocumentWithTag: 0,
-                wordCount: nil
-            )
-            guard misspelled.location != NSNotFound else {
-                return []
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                Self.lookupEnglishOnMainThread(trimmed)
             }
-
-            var results: [String] = []
-            if let primary = checker.correction(
-                forWordRange: range,
-                in: trimmed,
-                language: "en",
-                inSpellDocumentWithTag: 0
-            ), !primary.isEmpty {
-                results.append(primary)
-            }
-            if let guesses = checker.guesses(
-                forWordRange: range,
-                in: trimmed,
-                language: "en",
-                inSpellDocumentWithTag: 0
-            ) {
-                for guess in guesses where !guess.isEmpty && !results.contains(guess) {
-                    results.append(guess)
-                }
-            }
-            return results
         }
+
+        let box = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let semaphore = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            let found = MainActor.assumeIsolated {
+                Self.lookupEnglishOnMainThread(trimmed)
+            }
+            box.withLock { $0 = found }
+            semaphore.signal()
+        }
+
+        guard semaphore.wait(timeout: .now() + Self.mainThreadTimeout) == .success else {
+            return []
+        }
+        return box.withLock { $0 }
+    }
+
+    @MainActor
+    private static func lookupEnglishOnMainThread(_ word: String) -> [String] {
+        let checker = NSSpellChecker.shared
+        let misspelled = checker.checkSpelling(
+            of: word,
+            startingAt: 0,
+            language: "en",
+            wrap: false,
+            inSpellDocumentWithTag: 0,
+            wordCount: nil
+        )
+        guard misspelled.location != NSNotFound, misspelled.length > 0 else {
+            return []
+        }
+
+        var results: [String] = []
+        if let primary = checker.correction(
+            forWordRange: misspelled,
+            in: word,
+            language: "en",
+            inSpellDocumentWithTag: 0
+        ), !primary.isEmpty {
+            results.append(primary)
+        }
+        if let guesses = checker.guesses(
+            forWordRange: misspelled,
+            in: word,
+            language: "en",
+            inSpellDocumentWithTag: 0
+        ) {
+            for guess in guesses where !guess.isEmpty && !results.contains(guess) {
+                results.append(guess)
+            }
+        }
+        return results
     }
 }

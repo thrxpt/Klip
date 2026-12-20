@@ -84,7 +84,7 @@ nonisolated struct TypoCorrector: Sendable {
         if ignore.contains(typedText) {
             return keep(.ignored, original: typedText, reason: "Word is in ignore list")
         }
-        if let protectedReason = protectedReason(for: typedText, script: script, lexicon: effectiveLexicon) {
+        if let protectedReason = protectedReason(for: typedText, script: script) {
             return keep(.protectedToken(protectedReason), original: typedText, reason: "Protected token (\(protectedReason))")
         }
         if isNumericOrPunctuationOnly(typedText, script: script) {
@@ -136,7 +136,8 @@ nonisolated struct TypoCorrector: Sendable {
             var swapped = strokes
             swapped.swapAt(index, index + 1)
             let rendered = layout.render(swapped)
-            consider(rendered, editKind: .transposition, baseCost: 1.0)
+            let normalized = script == .latin ? applyCasing(of: typedText, to: rendered) : rendered
+            consider(normalized, editKind: .transposition, baseCost: 1.0)
         }
 
         for index in 0..<strokes.count {
@@ -158,8 +159,9 @@ nonisolated struct TypoCorrector: Sendable {
                     capsLock: originalStroke.capsLock
                 )
                 let rendered = layout.render(mutated)
+                let normalized = script == .latin ? applyCasing(of: typedText, to: rendered) : rendered
                 let dist = KeyAdjacency.distance(from: originalStroke.position, to: neighbor)
-                consider(rendered, editKind: .adjacentKey, baseCost: 1.1 + 0.25 * dist)
+                consider(normalized, editKind: .adjacentKey, baseCost: 1.1 + 0.25 * dist)
             }
         }
 
@@ -176,36 +178,54 @@ nonisolated struct TypoCorrector: Sendable {
                 var shortened = strokes
                 shortened.remove(at: index)
                 let rendered = layout.render(shortened)
+                let normalized = script == .latin ? applyCasing(of: typedText, to: rendered) : rendered
                 let cost = isDuplicate ? 1.25 : 1.45
-                consider(rendered, editKind: .extraKey, baseCost: cost)
+                consider(normalized, editKind: .extraKey, baseCost: cost)
             }
         }
 
-        let rawSuggestions = suggester.suggestions(for: typedText, script: script)
-        let maxAllowedDistance = strokes.count <= 3 ? 1 : 2
-        for (rank, rawSuggestion) in rawSuggestions.prefix(6).enumerated() {
-            let trimmed = rawSuggestion.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !trimmed.contains(where: { $0.isWhitespace }) else { continue }
-            let adjusted = script == .latin ? applyCasing(of: typedText, to: trimmed) : trimmed
-            guard adjusted != typedText, !ignore.contains(adjusted) else { continue }
+        let initialRanked = bestByText.values.sorted { lhs, rhs in
+            if abs(lhs.cost - rhs.cost) > 1e-6 {
+                return lhs.cost < rhs.cost
+            }
+            return lhs.text < rhs.text
+        }
+        let hasAmbiguousTie = initialRanked.count >= 2 && (initialRanked[1].cost - initialRanked[0].cost) < Self.tieEpsilon
+        let hadNoKeyboardMatch = bestByText.isEmpty
 
-            let editDist = Self.damerauLevenshteinDistance(
-                typedText.lowercased(),
-                adjusted.lowercased()
-            )
-            guard editDist >= 1, editDist <= maxAllowedDistance else { continue }
+        if (hadNoKeyboardMatch || hasAmbiguousTie) && !sourceIsCompoundOnly {
+            let (leading, queryText, trailing) = script == .latin
+                ? splitLatinPunctuation(typedText)
+                : ("", typedText, "")
+            if queryText.unicodeScalars.count >= 3 {
+                let rawSuggestions = suggester.suggestions(for: queryText, script: script)
+                let maxAllowedDistance = queryText.unicodeScalars.count <= 3 ? 1 : 2
+                for (rank, rawSuggestion) in rawSuggestions.prefix(6).enumerated() {
+                    let trimmed = rawSuggestion.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, !trimmed.contains(where: { $0.isWhitespace }) else { continue }
+                    let adjustedCore = script == .latin ? applyCasing(of: queryText, to: trimmed) : trimmed
+                    let adjusted = leading + adjustedCore + trailing
+                    guard adjusted != typedText, !ignore.contains(adjusted) else { continue }
 
-            if let existing = bestByText[adjusted] {
-                let bonus = max(0.05, 0.20 - Double(rank) * 0.04)
-                bestByText[adjusted] = RankedCandidate(
-                    text: existing.text,
-                    editKind: existing.editKind,
-                    cost: max(0.5, existing.cost - bonus),
-                    isExactWord: existing.isExactWord
-                )
-            } else {
-                let baseCost = 1.50 + Double(editDist - 1) * 0.35 + Double(rank) * 0.15
-                consider(adjusted, editKind: .spellChecker, baseCost: baseCost)
+                    let editDist = Self.damerauLevenshteinDistance(
+                        queryText.lowercased(),
+                        adjustedCore.lowercased()
+                    )
+                    guard editDist >= 1, editDist <= maxAllowedDistance else { continue }
+
+                    if let existing = bestByText[adjusted] {
+                        let bonus = max(0.05, 0.20 - Double(rank) * 0.04)
+                        bestByText[adjusted] = RankedCandidate(
+                            text: existing.text,
+                            editKind: existing.editKind,
+                            cost: max(0.5, existing.cost - bonus),
+                            isExactWord: existing.isExactWord
+                        )
+                    } else if hadNoKeyboardMatch {
+                        let baseCost = 1.50 + Double(editDist - 1) * 0.35 + Double(rank) * 0.15
+                        consider(adjusted, editKind: .spellChecker, baseCost: baseCost)
+                    }
+                }
             }
         }
 
@@ -270,7 +290,7 @@ nonisolated struct TypoCorrector: Sendable {
         )
     }
 
-    private func protectedReason(for text: String, script: Script, lexicon: any Lexicon) -> String? {
+    private func protectedReason(for text: String, script: Script) -> String? {
         switch script {
         case .latin:
             return LatinOrthography.isProtected(text, lexicon: nil)
@@ -339,6 +359,14 @@ nonisolated struct TypoCorrector: Sendable {
         }
     }
 
+    private func splitLatinPunctuation(_ text: String) -> (leading: String, core: String, trailing: String) {
+        let core = LatinOrthography.core(of: text)
+        guard !core.isEmpty, let range = text.range(of: core) else {
+            return ("", text, "")
+        }
+        return (String(text[..<range.lowerBound]), core, String(text[range.upperBound...]))
+    }
+
     private func applyCasing(of original: String, to candidate: String) -> String {
         let origScalars = Array(original.unicodeScalars)
         let letters = origScalars.filter(ScriptProfile.isLatinLetter)
@@ -346,10 +374,23 @@ nonisolated struct TypoCorrector: Sendable {
         if letters.allSatisfy({ (0x41...0x5A).contains($0.value) }) && letters.count >= 2 {
             return candidate.uppercased()
         }
+        let lowered = candidate.lowercased()
         if let first = letters.first, (0x41...0x5A).contains(first.value) {
-            return candidate.prefix(1).uppercased() + candidate.dropFirst()
+            var result = String.UnicodeScalarView()
+            var capitalized = false
+            for scalar in lowered.unicodeScalars {
+                if !capitalized && ScriptProfile.isLatinLetter(scalar) {
+                    for upper in String(scalar).uppercased().unicodeScalars {
+                        result.append(upper)
+                    }
+                    capitalized = true
+                } else {
+                    result.append(scalar)
+                }
+            }
+            return String(result)
         }
-        return candidate.lowercased()
+        return lowered
     }
 
     static func damerauLevenshteinDistance(_ lhs: String, _ rhs: String) -> Int {

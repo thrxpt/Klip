@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import Klip
 
@@ -7,6 +8,24 @@ private struct MockTypoSuggester: TypoSuggester {
 
     func suggestions(for word: String, script: Script) -> [String] {
         table[word.lowercased()] ?? []
+    }
+}
+
+private final class CountingTypoSuggester: TypoSuggester, @unchecked Sendable {
+    private let countLock = OSAllocatedUnfairLock(initialState: 0)
+    let table: [String: [String]]
+
+    init(table: [String: [String]] = [:]) {
+        self.table = table
+    }
+
+    var callCount: Int {
+        countLock.withLock { $0 }
+    }
+
+    func suggestions(for word: String, script: Script) -> [String] {
+        countLock.withLock { $0 += 1 }
+        return table[word.lowercased()] ?? []
     }
 }
 
@@ -131,5 +150,64 @@ struct TypoCorrectorTests {
         #expect(verdict.decision == .fix(confidence: .medium))
         #expect(verdict.candidate == "Definitely")
         #expect(verdict.editKind == .spellChecker)
+    }
+
+    @Test func preservesCapitalizationForTranspositionAndLeadingExtraKey() throws {
+        let corrector = makeCorrector()
+
+        for (typed, expected, kind) in [
+            ("Hte", "The", TypoEditKind.transposition),
+            ("Ehllo", "Hello", TypoEditKind.transposition),
+            ("Rthe", "The", TypoEditKind.extraKey),
+        ] {
+            let word = try #require(TypedWord(typing: typed, on: .latinQWERTY))
+            let verdict = corrector.evaluate(word)
+            #expect(verdict.decision == .fix(confidence: .high), "Expected capitalized fix for \(typed)")
+            #expect(verdict.candidate == expected)
+            #expect(verdict.editKind == kind)
+        }
+    }
+
+    @Test func preservesOuterPunctuationForSuggesterCorrections() throws {
+        let suggester = MockTypoSuggester(table: [
+            "definately": ["definitely"],
+            "recieve": ["receive"],
+        ])
+        let corrector = makeCorrector(suggester: suggester)
+
+        for (typed, expected) in [
+            ("definately.", "definitely."),
+            ("Definately!", "Definitely!"),
+            ("\"definately,\"", "\"definitely,\""),
+        ] {
+            let word = try #require(TypedWord(typing: typed, on: .latinQWERTY))
+            let verdict = corrector.evaluate(word)
+            #expect(verdict.decision == .fix(confidence: .medium), "Expected punctuated fix for \(typed)")
+            #expect(verdict.candidate == expected)
+            #expect(verdict.editKind == .spellChecker)
+        }
+    }
+
+    @Test func skipsSuggesterWhenKeyboardEditUnambiguouslyMatches() throws {
+        let suggester = CountingTypoSuggester(table: ["teh": ["the"]])
+        let corrector = makeCorrector(suggester: suggester)
+
+        let word = try #require(TypedWord(typing: "teh", on: .latinQWERTY))
+        let verdict = corrector.evaluate(word)
+        #expect(verdict.decision == .fix(confidence: .high))
+        #expect(verdict.candidate == "the")
+        #expect(suggester.callCount == 0)
+    }
+
+    @Test func usesSuggesterToBreakTiedKeyboardCandidates() throws {
+        let suggester = CountingTypoSuggester(table: ["fot": ["got"]])
+        let corrector = makeCorrector(suggester: suggester)
+
+        let word = try #require(TypedWord(typing: "fot", on: .latinQWERTY))
+        let verdict = corrector.evaluate(word)
+        #expect(verdict.decision == .fix(confidence: .medium))
+        #expect(verdict.candidate == "got")
+        #expect(verdict.editKind == .adjacentKey)
+        #expect(suggester.callCount == 1)
     }
 }
