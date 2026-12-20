@@ -71,6 +71,11 @@ nonisolated enum FixOrigin: String, Sendable, Hashable, Codable {
     case manual
 }
 
+nonisolated enum FixKind: String, Sendable, Hashable, Codable {
+    case layoutSwitch
+    case typoCorrection
+}
+
 nonisolated enum IgnoreListChange: String, Sendable, Hashable, Codable {
     case none
     case learned
@@ -85,6 +90,7 @@ nonisolated struct FixSummary: Sendable, Hashable, Codable, Identifiable {
     let sourceLayout: LayoutID
     let targetLayout: LayoutID
     let origin: FixOrigin
+    let kind: FixKind
     var reverted: Bool
     var ignoreChange: IgnoreListChange
     let appName: String?
@@ -98,6 +104,7 @@ nonisolated struct FixSummary: Sendable, Hashable, Codable, Identifiable {
         sourceLayout: LayoutID,
         targetLayout: LayoutID,
         origin: FixOrigin,
+        kind: FixKind = .layoutSwitch,
         reverted: Bool = false,
         ignoreChange: IgnoreListChange = .none,
         appName: String? = nil,
@@ -110,6 +117,7 @@ nonisolated struct FixSummary: Sendable, Hashable, Codable, Identifiable {
         self.sourceLayout = sourceLayout
         self.targetLayout = targetLayout
         self.origin = origin
+        self.kind = kind
         self.reverted = reverted
         self.ignoreChange = ignoreChange
         self.appName = appName
@@ -125,6 +133,7 @@ nonisolated struct FixSummary: Sendable, Hashable, Codable, Identifiable {
         self.sourceLayout = try c.decode(LayoutID.self, forKey: .sourceLayout)
         self.targetLayout = try c.decode(LayoutID.self, forKey: .targetLayout)
         self.origin = try c.decode(FixOrigin.self, forKey: .origin)
+        self.kind = try c.decodeIfPresent(FixKind.self, forKey: .kind) ?? .layoutSwitch
         self.reverted = try c.decodeIfPresent(Bool.self, forKey: .reverted) ?? false
         self.ignoreChange = try c.decodeIfPresent(IgnoreListChange.self, forKey: .ignoreChange) ?? .none
         self.appName = try c.decodeIfPresent(String.self, forKey: .appName)
@@ -191,6 +200,7 @@ nonisolated struct FixRecord: Sendable, Hashable {
     var replacementLayout: LayoutID
     var delimiter: Delimiter?
     var origin: FixOrigin
+    var kind: FixKind = .layoutSwitch
     var pendingUnlearn: String? = nil
 }
 
@@ -209,9 +219,15 @@ nonisolated struct TypingSession: Sendable {
     private(set) var state: SessionState = .idle
     var settings: KlipSettings
     let detector: LayoutDetector
+    let typoCorrector: TypoCorrector
 
-    init(detector: LayoutDetector, settings: KlipSettings = .default) {
+    init(
+        detector: LayoutDetector,
+        typoCorrector: TypoCorrector? = nil,
+        settings: KlipSettings = .default
+    ) {
         self.detector = detector
+        self.typoCorrector = typoCorrector ?? TypoCorrector(lexicon: detector.lexicon, segmenter: detector.segmenter)
         self.settings = settings
     }
 
@@ -421,54 +437,42 @@ nonisolated struct TypingSession: Sendable {
                 ignore: settings.ignoreList,
                 customDictionary: settings.customDictionary
             )
-            guard case .fix(let confidence) = verdict.decision,
-                  confidence >= settings.autoFixThreshold else {
-                state = delimiter == .space ? .committed(word, delimiter, learnedIgnore: learnedIgnore) : .idle
-                return .pass
-            }
-
-            let originalText = verdict.asTyped.text
-            let replacementText = verdict.candidate.text
-            let targetLayout = verdict.candidate.layout
-            let deleteCount = word.strokes.count
-
-            var output: [OutputStep] = [.deleteBackward(deleteCount)]
-            if let insertedDelimiter = delimiter.insertedText {
-                output.append(.insertText(replacementText + insertedDelimiter))
-            } else {
-                output.append(.insertText(replacementText))
-                output.append(.pressDelimiter(delimiter))
-            }
-
-            var sideEffects: [SessionSideEffect] = []
-            if settings.switchInputSourceAfterFix {
-                sideEffects.append(.selectInputSource(targetLayout))
-            }
-
-            let summary = FixSummary(
-                original: originalText,
-                replacement: replacementText,
-                sourceLayout: word.layout,
-                targetLayout: targetLayout,
-                origin: .auto,
-                explanation: verdict.explanation
-            )
-            sideEffects.append(.report(.autoFixed(summary)))
-
-            if delimiter.allowsBackspaceRevert {
-                let record = FixRecord(
-                    original: .typed(word),
-                    replacementText: replacementText,
-                    replacementLayout: targetLayout,
+            if case .fix(let confidence) = verdict.decision,
+               confidence >= settings.autoFixThreshold {
+                return performDelimiterAutoFix(
+                    word: word,
                     delimiter: delimiter,
-                    origin: .auto
+                    originalText: verdict.asTyped.text,
+                    replacementText: verdict.candidate.text,
+                    targetLayout: verdict.candidate.layout,
+                    kind: .layoutSwitch,
+                    explanation: verdict.explanation
                 )
-                state = .fixed(record)
-            } else {
-                state = .idle
             }
 
-            return SessionResponse(disposition: .swallow, output: output, sideEffects: sideEffects)
+            if settings.typoAutoFixEnabled, word.strokes.count >= 3 {
+                let typoVerdict = typoCorrector.evaluate(
+                    word,
+                    ignore: settings.ignoreList,
+                    customDictionary: settings.customDictionary
+                )
+                if case .fix(let confidence) = typoVerdict.decision,
+                   confidence >= settings.autoFixThreshold,
+                   let replacementText = typoVerdict.candidate {
+                    return performDelimiterAutoFix(
+                        word: word,
+                        delimiter: delimiter,
+                        originalText: typoVerdict.original,
+                        replacementText: replacementText,
+                        targetLayout: word.layout,
+                        kind: .typoCorrection,
+                        explanation: typoVerdict.explanation
+                    )
+                }
+            }
+
+            state = delimiter == .space ? .committed(word, delimiter, learnedIgnore: learnedIgnore) : .idle
+            return .pass
 
         case .fixed(var record) where delimiter == .space && record.delimiter == nil:
             // Keep the toggle window open when the user types Space immediately after an instant mid-word fix.
@@ -480,6 +484,58 @@ nonisolated struct TypingSession: Sendable {
             state = .idle
             return .pass
         }
+    }
+
+    private mutating func performDelimiterAutoFix(
+        word: TypedWord,
+        delimiter: Delimiter,
+        originalText: String,
+        replacementText: String,
+        targetLayout: LayoutID,
+        kind: FixKind,
+        explanation: [String]
+    ) -> SessionResponse {
+        let deleteCount = word.strokes.count
+
+        var output: [OutputStep] = [.deleteBackward(deleteCount)]
+        if let insertedDelimiter = delimiter.insertedText {
+            output.append(.insertText(replacementText + insertedDelimiter))
+        } else {
+            output.append(.insertText(replacementText))
+            output.append(.pressDelimiter(delimiter))
+        }
+
+        var sideEffects: [SessionSideEffect] = []
+        if kind == .layoutSwitch && settings.switchInputSourceAfterFix {
+            sideEffects.append(.selectInputSource(targetLayout))
+        }
+
+        let summary = FixSummary(
+            original: originalText,
+            replacement: replacementText,
+            sourceLayout: word.layout,
+            targetLayout: targetLayout,
+            origin: .auto,
+            kind: kind,
+            explanation: explanation
+        )
+        sideEffects.append(.report(.autoFixed(summary)))
+
+        if delimiter.allowsBackspaceRevert {
+            let record = FixRecord(
+                original: .typed(word),
+                replacementText: replacementText,
+                replacementLayout: targetLayout,
+                delimiter: delimiter,
+                origin: .auto,
+                kind: kind
+            )
+            state = .fixed(record)
+        } else {
+            state = .idle
+        }
+
+        return SessionResponse(disposition: .swallow, output: output, sideEffects: sideEffects)
     }
 
     private mutating func handleHotkey(in context: InputContext) -> SessionResponse {
@@ -561,7 +617,7 @@ nonisolated struct TypingSession: Sendable {
         ]
 
         var sideEffects: [SessionSideEffect] = []
-        if settings.switchInputSourceAfterFix {
+        if record.kind == .layoutSwitch && settings.switchInputSourceAfterFix {
             sideEffects.append(.selectInputSource(originalLayout))
         }
         var ignoreChange: IgnoreListChange = .none
@@ -583,6 +639,7 @@ nonisolated struct TypingSession: Sendable {
             sourceLayout: record.replacementLayout,
             targetLayout: originalLayout,
             origin: record.origin,
+            kind: record.kind,
             reverted: true,
             ignoreChange: ignoreChange,
             explanation: ["Reverted '\(record.replacementText)' back to '\(originalText)'"]

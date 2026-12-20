@@ -541,4 +541,90 @@ struct TypingSessionTests {
         #expect(toggleBack.sideEffects.contains(.unlearnIgnore("l;ylfu")))
         #expect(!session.settings.ignoreList.contains("l;ylfu"))
     }
+
+    @Test func typoCorrectionAppliesOnSpaceAndRevertsWithIgnoreOnBackspace() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("wrold", on: .latinQWERTY) {
+            let resp = session.handle(.key(key), in: ctx)
+            #expect(resp.disposition == .pass)
+        }
+
+        let spaceResp = session.handle(.delimiter(.space), in: ctx)
+        #expect(spaceResp.disposition == .swallow)
+        #expect(spaceResp.output == [.deleteBackward(5), .insertText("world ")])
+        #expect(!spaceResp.sideEffects.contains { if case .selectInputSource = $0 { return true }; return false })
+        if case .report(.autoFixed(let summary)) = spaceResp.sideEffects.first {
+            #expect(summary.kind == .typoCorrection)
+            #expect(summary.original == "wrold")
+            #expect(summary.replacement == "world")
+        } else {
+            Issue.record("Expected .autoFixed report with .typoCorrection")
+        }
+
+        let revertResp = session.handle(.backspace, in: ctx)
+        #expect(revertResp.disposition == .swallow)
+        #expect(revertResp.output == [.deleteBackward(6), .insertText("wrold")])
+        #expect(!revertResp.sideEffects.contains { if case .selectInputSource = $0 { return true }; return false })
+        #expect(revertResp.sideEffects.contains(.learnIgnore("wrold")))
+        #expect(session.settings.ignoreList.contains("wrold"))
+
+        for key in TypedKey.typing("wrold", on: .latinQWERTY) {
+            #expect(session.handle(.key(key), in: ctx).disposition == .pass)
+        }
+        #expect(session.handle(.delimiter(.space), in: ctx).disposition == .pass)
+    }
+
+    @Test func typoCorrectionRespectsDisabledSetting() {
+        var settings = KlipSettings.default
+        settings.typoAutoFixEnabled = false
+        var session = TypingSession(detector: testDetector, settings: settings)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("wrold", on: .latinQWERTY) {
+            #expect(session.handle(.key(key), in: ctx).disposition == .pass)
+        }
+        #expect(session.handle(.delimiter(.space), in: ctx).disposition == .pass)
+    }
+
+    @Test func thaiTypoCorrectionAppliesOnSpaceWithoutSwitchingLayout() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let thCtx = InputContext(automation: .auto, secureInput: false, activeLayout: .thaiKedmanee)
+
+        for key in TypedKey.typing("สัวสดี", on: .thaiKedmanee) {
+            #expect(session.handle(.key(key), in: thCtx).disposition == .pass)
+        }
+        let spaceResp = session.handle(.delimiter(.space), in: thCtx)
+        #expect(spaceResp.disposition == .swallow)
+        #expect(spaceResp.output == [.deleteBackward(6), .insertText("สวัสดี ")])
+        #expect(!spaceResp.sideEffects.contains { if case .selectInputSource = $0 { return true }; return false })
+    }
+
+    @Test func wrongLayoutDetectionTakesPrecedenceOverTypoCorrection() {
+        var settings = KlipSettings.default
+        settings.instantAutoFix = false
+        var session = TypingSession(detector: testDetector, settings: settings)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            #expect(session.handle(.key(key), in: ctx).disposition == .pass)
+        }
+        let spaceResp = session.handle(.delimiter(.space), in: ctx)
+        #expect(spaceResp.disposition == .swallow)
+        #expect(spaceResp.output == [.deleteBackward(6), .insertText("สวัสดี ")])
+        #expect(spaceResp.sideEffects.contains(.selectInputSource(.thaiKedmanee)))
+    }
+
+    @Test func legacySettingsAndFixSummaryDecodeWithTypoDefaults() throws {
+        let settingsJSON = Data(#"{"schemaVersion":3,"autoFixEnabled":true}"#.utf8)
+        let decodedSettings = try JSONDecoder().decode(KlipSettings.self, from: settingsJSON)
+        #expect(decodedSettings.typoAutoFixEnabled == true)
+
+        let summaryJSON = Data("""
+        {"id":"00000000-0000-0000-0000-000000000001","timestamp":0,"original":"l;ylfu","replacement":"สวัสดี","sourceLayout":"latinQWERTY","targetLayout":"thaiKedmanee","origin":"auto"}
+        """.utf8)
+        let decodedSummary = try JSONDecoder().decode(FixSummary.self, from: summaryJSON)
+        #expect(decodedSummary.kind == .layoutSwitch)
+    }
 }
