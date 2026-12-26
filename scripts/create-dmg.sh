@@ -116,22 +116,39 @@ if [[ "$FAST_MODE" -eq 1 ]]; then
   mkdir -p "$(dirname "$DMG_PATH")"
   rm -f "$DMG_PATH"
   echo "==> Creating fast read-only DMG ($DMG_PATH)..."
+  HAS_DISKUTIL_IMAGE=0
+  if diskutil image create from --help >/dev/null 2>&1; then
+    HAS_DISKUTIL_IMAGE=1
+  fi
   for attempt in 1 2 3; do
-    if hdiutil create \
-      -volname "$VOL_NAME" \
-      -srcfolder "$STAGING_DIR" \
-      -fs HFS+ \
-      -format UDZO \
-      -imagekey zlib-level=1 \
-      -ov \
-      "$DMG_PATH" >/dev/null; then
-      break
+    rm -f "$DMG_PATH"
+    if [[ "$HAS_DISKUTIL_IMAGE" -eq 1 ]]; then
+      if diskutil image create from \
+        --format UDZO \
+        --volumeName "$VOL_NAME" \
+        "$STAGING_DIR" \
+        "$DMG_PATH" >/dev/null 2>&1 \
+        && hdiutil verify "$DMG_PATH" >/dev/null 2>&1; then
+        break
+      fi
+    else
+      if hdiutil create \
+        -volname "$VOL_NAME" \
+        -srcfolder "$STAGING_DIR" \
+        -fs HFS+ \
+        -format UDZO \
+        -imagekey zlib-level=1 \
+        -ov \
+        "$DMG_PATH" >/dev/null \
+        && hdiutil verify "$DMG_PATH" >/dev/null 2>&1; then
+        break
+      fi
     fi
     if [[ "$attempt" -eq 3 ]]; then
-      echo "Error: hdiutil create (fast UDZO) failed after 3 attempts" >&2
+      echo "Error: fast DMG creation failed after 3 attempts" >&2
       exit 1
     fi
-    echo "Warning: hdiutil create failed (attempt ${attempt}/3); retrying in 2s..." >&2
+    echo "Warning: fast DMG creation failed verification (attempt ${attempt}/3); retrying in 2s..." >&2
     sleep 2
   done
   echo "==> Created fast DMG: $DMG_PATH (finder_layout=0)"
