@@ -132,7 +132,28 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Select Xcode
-        run: ./scripts/select-xcode.sh
+        id: xcode
+        run: |
+          XCODE_OUT="$(./scripts/select-xcode.sh)"
+          printf '%s\n' "$XCODE_OUT"
+          XCODE_BUILD="$(printf '%s\n' "$XCODE_OUT" | awk '/Build version/ {print $3}')"
+          echo "build=${XCODE_BUILD:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/SourcePackages
+          key: spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Klip.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Cache Xcode SDK & compiler caches
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/DerivedData/SDKStatCaches.noindex
+            ${{ runner.temp }}/DerivedData/SDKExplicitPrecompiledModules
+            ${{ runner.temp }}/DerivedData/ModuleCache.noindex
+            ${{ runner.temp }}/DerivedData/CompilationCache.noindex
+          key: xcode-sdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.build }}
 
       - name: Run unit tests (KlipTests)
         run: |
@@ -142,6 +163,8 @@ jobs:
             -destination 'platform=macOS' \
             -only-testing:KlipTests \
             -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+            -clonedSourcePackagesDirPath "${RUNNER_TEMP}/SourcePackages" \
+            -onlyUsePackageVersionsFromResolvedFile \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
@@ -163,7 +186,28 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Select Xcode
-        run: ./scripts/select-xcode.sh
+        id: xcode
+        run: |
+          XCODE_OUT="$(./scripts/select-xcode.sh)"
+          printf '%s\n' "$XCODE_OUT"
+          XCODE_BUILD="$(printf '%s\n' "$XCODE_OUT" | awk '/Build version/ {print $3}')"
+          echo "build=${XCODE_BUILD:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/SourcePackages
+          key: spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Klip.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      - name: Cache Xcode SDK & compiler caches
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/DerivedData/SDKStatCaches.noindex
+            ${{ runner.temp }}/DerivedData/SDKExplicitPrecompiledModules
+            ${{ runner.temp }}/DerivedData/ModuleCache.noindex
+            ${{ runner.temp }}/DerivedData/CompilationCache.noindex
+          key: xcode-sdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.build }}
 
       - name: Configure release code signing
         id: signing
@@ -247,7 +291,9 @@ jobs:
           ./scripts/release.sh "$VERSION" \
             --build-number "$BUILD_NUMBER" \
             --output-dir build/release \
-            --skip-tests
+            --skip-tests \
+            --derived-data-path "${RUNNER_TEMP}/DerivedData" \
+            --cloned-source-packages-path "${RUNNER_TEMP}/SourcePackages"
           echo "sha256=$(awk '{print $1}' build/release/SHA256SUMS.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Prepare release notes

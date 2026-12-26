@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<USAGE
-Usage: $0 <version> [--build-number <n>] [--output-dir <dir>] [--skip-tests]
+Usage: $0 <version> [--build-number <n>] [--output-dir <dir>] [--skip-tests] [--derived-data-path <dir>] [--cloned-source-packages-path <dir>]
 
 Examples:
   $0 1.0.0
@@ -15,6 +15,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RAW_VERSION=""
 BUILD_NUMBER=""
 OUTPUT_DIR_ARG=""
+DERIVED_DATA_ARG=""
+SOURCE_PACKAGES_ARG=""
 SKIP_TESTS=0
 
 while [[ $# -gt 0 ]]; do
@@ -42,6 +44,22 @@ while [[ $# -gt 0 ]]; do
     --skip-tests)
       SKIP_TESTS=1
       shift
+      ;;
+    --derived-data-path)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "Error: --derived-data-path requires a value" >&2
+        exit 1
+      fi
+      DERIVED_DATA_ARG="$2"
+      shift 2
+      ;;
+    --cloned-source-packages-path)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "Error: --cloned-source-packages-path requires a value" >&2
+        exit 1
+      fi
+      SOURCE_PACKAGES_ARG="$2"
+      shift 2
       ;;
     -*)
       echo "Error: unknown argument '$1'" >&2
@@ -90,7 +108,23 @@ cd "$ROOT_DIR"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-DERIVED_DATA_DIR="$WORK_DIR/DerivedData"
+if [[ -n "$DERIVED_DATA_ARG" ]]; then
+  mkdir -p "$DERIVED_DATA_ARG"
+  DERIVED_DATA_DIR="$(cd "$DERIVED_DATA_ARG" && pwd)"
+else
+  DERIVED_DATA_DIR="$WORK_DIR/DerivedData"
+fi
+
+SPM_ARGS=()
+if [[ -n "$SOURCE_PACKAGES_ARG" ]]; then
+  mkdir -p "$SOURCE_PACKAGES_ARG"
+  SOURCE_PACKAGES_DIR="$(cd "$SOURCE_PACKAGES_ARG" && pwd)"
+  SPM_ARGS=(
+    -clonedSourcePackagesDirPath "$SOURCE_PACKAGES_DIR"
+    -onlyUsePackageVersionsFromResolvedFile
+  )
+fi
+
 ARCHIVE_PATH="$WORK_DIR/Klip.xcarchive"
 STAGING_DIR="$WORK_DIR/dmg-staging"
 mkdir -p "$STAGING_DIR"
@@ -103,10 +137,12 @@ if [[ "$SKIP_TESTS" -eq 0 ]]; then
     -destination 'platform=macOS' \
     -only-testing:KlipTests \
     -derivedDataPath "$DERIVED_DATA_DIR" \
+    ${SPM_ARGS[@]+"${SPM_ARGS[@]}"} \
     CODE_SIGN_STYLE=Manual \
     CODE_SIGN_IDENTITY="-" \
     CODE_SIGNING_REQUIRED=NO \
-    DEVELOPMENT_TEAM=""
+    DEVELOPMENT_TEAM="" \
+    ENABLE_PREVIEWS=NO
 fi
 
 SIGNING_MODE="ad-hoc"
@@ -170,6 +206,7 @@ xcodebuild archive \
   -destination 'generic/platform=macOS' \
   -archivePath "$ARCHIVE_PATH" \
   -derivedDataPath "$DERIVED_DATA_DIR" \
+  ${SPM_ARGS[@]+"${SPM_ARGS[@]}"} \
   MARKETING_VERSION="$VERSION" \
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   "${ARCHIVE_SIGN_ARGS[@]}"
