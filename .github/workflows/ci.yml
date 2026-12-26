@@ -122,6 +122,12 @@ jobs:
             --derived-data-path "${RUNNER_TEMP}/DerivedData" \
             --cloned-source-packages-path "${RUNNER_TEMP}/SourcePackages"
 
+      - name: Smoke test DMG on xcode-27
+        run: ./scripts/smoke-test-dmg.sh build/ci/Klip-0.0.0.dmg
+
+      - name: Stage smoke test script with DMG artifact
+        run: cp scripts/smoke-test-dmg.sh build/ci/smoke-test-dmg.sh
+
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v7
         with:
@@ -129,6 +135,7 @@ jobs:
           path: |
             build/ci/Klip-0.0.0.dmg
             build/ci/SHA256SUMS.txt
+            build/ci/smoke-test-dmg.sh
           retention-days: 1
           if-no-files-found: error
 
@@ -142,12 +149,8 @@ jobs:
           - macos-15-intel
           - macos-26
           - macos-26-intel
-          - xcode-27
     runs-on: ${{ matrix.runner }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
       - name: Download DMG artifact
         uses: actions/download-artifact@v8
         with:
@@ -155,4 +158,4 @@ jobs:
           path: build/ci
 
       - name: Smoke test DMG on runner OS
-        run: ./scripts/smoke-test-dmg.sh build/ci/Klip-0.0.0.dmg
+        run: bash build/ci/smoke-test-dmg.sh build/ci/Klip-0.0.0.dmg
