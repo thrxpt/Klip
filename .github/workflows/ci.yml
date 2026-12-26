@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: xcode-27
+    runs-on: blacksmith-6vcpu-macos-27
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -47,11 +47,11 @@ jobs:
       fail-fast: false
       matrix:
         runner:
-          - macos-15
+          - blacksmith-6vcpu-macos-15
           - macos-15-intel
-          - macos-26
+          - blacksmith-6vcpu-macos-26
           - macos-26-intel
-          - xcode-27
+          - blacksmith-6vcpu-macos-27
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository

@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   plan:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     outputs:
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
@@ -126,7 +126,7 @@ jobs:
   release:
     needs: plan
     if: needs.plan.outputs.should_release == 'true'
-    runs-on: xcode-27
+    runs-on: blacksmith-6vcpu-macos-27
     permissions:
       contents: write
     concurrency:
