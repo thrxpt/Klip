@@ -14,22 +14,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
+  unit-tests:
     runs-on: xcode-27
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
       - name: Select Xcode
         run: ./scripts/select-xcode.sh
 
-      - name: Build, test, and package DMG
+      - name: Run unit tests (KlipTests)
+        run: |
+          xcodebuild test \
+            -project Klip.xcodeproj \
+            -scheme Klip \
+            -destination 'platform=macOS' \
+            -only-testing:KlipTests \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" \
+            ENABLE_PREVIEWS=NO
+
+  build-and-package:
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Select Xcode
+        run: ./scripts/select-xcode.sh
+
+      - name: Build and package DMG
         run: |
           ./scripts/release.sh 0.0.0 \
             --build-number "${{ github.run_number }}" \
-            --output-dir build/ci
+            --output-dir build/ci \
+            --skip-tests
 
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v7
@@ -42,7 +64,7 @@ jobs:
           if-no-files-found: error
 
   runtime-smoke-test:
-    needs: build-and-test
+    needs: build-and-package
     strategy:
       fail-fast: false
       matrix:
