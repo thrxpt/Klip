@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<USAGE
-Usage: $0 --app <path-to-Klip.app> --output <path-to-dmg> --version <version> [--require-layout]
+Usage: $0 --app <path-to-Klip.app> --output <path-to-dmg> --version <version> [--background <path-to-tiff>] [--fast] [--require-layout]
 USAGE
 }
 
@@ -11,6 +11,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_PATH=""
 DMG_PATH=""
 VERSION=""
+BACKGROUND_TIFF=""
+FAST_MODE=0
 REQUIRE_LAYOUT=0
 
 while [[ $# -gt 0 ]]; do
@@ -31,6 +33,14 @@ while [[ $# -gt 0 ]]; do
       VERSION="${2:-}"
       shift 2
       ;;
+    --background)
+      BACKGROUND_TIFF="${2:-}"
+      shift 2
+      ;;
+    --fast)
+      FAST_MODE=1
+      shift
+      ;;
     --require-layout)
       REQUIRE_LAYOUT=1
       shift
@@ -50,6 +60,16 @@ fi
 
 if [[ ! -d "$APP_PATH" ]]; then
   echo "Error: app bundle not found at $APP_PATH" >&2
+  exit 1
+fi
+
+if [[ "$FAST_MODE" -eq 1 && "$REQUIRE_LAYOUT" -eq 1 ]]; then
+  echo "Error: --fast cannot be combined with --require-layout" >&2
+  exit 1
+fi
+
+if [[ -n "$BACKGROUND_TIFF" && ! -f "$BACKGROUND_TIFF" ]]; then
+  echo "Error: background TIFF not found at $BACKGROUND_TIFF" >&2
   exit 1
 fi
 
@@ -75,9 +95,14 @@ trap cleanup EXIT
 
 mkdir -p "$STAGING_DIR/.background" "$ASSETS_DIR"
 
-echo "==> Generating Retina DMG background assets..."
-swift "$SCRIPT_DIR/generate-dmg-assets.swift" --output-dir "$ASSETS_DIR" --version "$VERSION"
-cp "$ASSETS_DIR/background.tiff" "$STAGING_DIR/.background/background.tiff"
+if [[ -n "$BACKGROUND_TIFF" ]]; then
+  echo "==> Using pre-generated Retina DMG background asset..."
+  cp "$BACKGROUND_TIFF" "$STAGING_DIR/.background/background.tiff"
+else
+  echo "==> Generating Retina DMG background assets..."
+  swift "$SCRIPT_DIR/generate-dmg-assets.swift" --output-dir "$ASSETS_DIR" --version "$VERSION"
+  cp "$ASSETS_DIR/background.tiff" "$STAGING_DIR/.background/background.tiff"
+fi
 
 ditto "$APP_PATH" "$STAGING_DIR/$APP_NAME"
 ln -s /Applications "$STAGING_DIR/Applications"
@@ -85,6 +110,32 @@ ln -s /Applications "$STAGING_DIR/Applications"
 VOLUME_ICON_SRC="$APP_PATH/Contents/Resources/AppIcon.icns"
 if [[ -f "$VOLUME_ICON_SRC" ]]; then
   cp "$VOLUME_ICON_SRC" "$STAGING_DIR/.VolumeIcon.icns"
+fi
+
+if [[ "$FAST_MODE" -eq 1 ]]; then
+  mkdir -p "$(dirname "$DMG_PATH")"
+  rm -f "$DMG_PATH"
+  echo "==> Creating fast read-only DMG ($DMG_PATH)..."
+  for attempt in 1 2 3; do
+    if hdiutil create \
+      -volname "$VOL_NAME" \
+      -srcfolder "$STAGING_DIR" \
+      -fs HFS+ \
+      -format UDZO \
+      -imagekey zlib-level=1 \
+      -ov \
+      "$DMG_PATH" >/dev/null; then
+      break
+    fi
+    if [[ "$attempt" -eq 3 ]]; then
+      echo "Error: hdiutil create (fast UDZO) failed after 3 attempts" >&2
+      exit 1
+    fi
+    echo "Warning: hdiutil create failed (attempt ${attempt}/3); retrying in 2s..." >&2
+    sleep 2
+  done
+  echo "==> Created fast DMG: $DMG_PATH (finder_layout=0)"
+  exit 0
 fi
 
 APP_SIZE_KB="$(du -sk "$STAGING_DIR" | awk '{print $1}')"
@@ -160,16 +211,16 @@ on run argv
     tell application "Finder"
       tell disk volName
         open
-        delay 1
+        delay 0.5
         set cw to container window
         set current view of cw to icon view
         set toolbar visible of cw to false
         set statusbar visible of cw to false
         set the bounds of cw to {200, 120, 800, 508}
         close
-        delay 1
+        delay 0.5
         open
-        delay 1
+        delay 0.5
         set cw to container window
         set viewOptions to the icon view options of cw
         set arrangement of viewOptions to not arranged
@@ -208,7 +259,7 @@ on run argv
         set position of item appName of cw to {172, 160}
         set position of item "Applications" of cw to {428, 160}
         update without registering applications
-        delay 2
+        delay 1
         close
       end tell
     end tell
@@ -228,12 +279,12 @@ fi
 if [[ "$LAYOUT_APPLIED" -eq 1 ]]; then
   # Wait for Finder to flush icon view options to .DS_Store.
   DS_FLUSHED=0
-  for _ in $(seq 1 10); do
+  for _ in $(seq 1 20); do
     if [[ -f "$MOUNT_POINT/.DS_Store" ]] && python3 -c 'import sys; d = open(sys.argv[1], "rb").read(); sys.exit(0 if b"backgroundImageAlias" in d else 1)' "$MOUNT_POINT/.DS_Store"; then
       DS_FLUSHED=1
       break
     fi
-    sleep 1
+    sleep 0.5
   done
   if [[ "$DS_FLUSHED" -eq 0 ]]; then
     echo "Warning: .DS_Store did not record backgroundImageAlias within 10s" >&2

@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<USAGE
-Usage: $0 <version> [--build-number <n>] [--output-dir <dir>] [--skip-tests] [--derived-data-path <dir>] [--cloned-source-packages-path <dir>]
+Usage: $0 <version> [--build-number <n>] [--output-dir <dir>] [--skip-tests] [--fast-dmg] [--derived-data-path <dir>] [--cloned-source-packages-path <dir>]
 
 Examples:
   $0 1.0.0
@@ -18,6 +18,7 @@ OUTPUT_DIR_ARG=""
 DERIVED_DATA_ARG=""
 SOURCE_PACKAGES_ARG=""
 SKIP_TESTS=0
+FAST_DMG=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -43,6 +44,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-tests)
       SKIP_TESTS=1
+      shift
+      ;;
+    --fast-dmg)
+      FAST_DMG=1
       shift
       ;;
     --derived-data-path)
@@ -106,7 +111,15 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 cd "$ROOT_DIR"
 
 WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
+DMG_ASSETS_PID=""
+cleanup() {
+  if [[ -n "$DMG_ASSETS_PID" ]] && kill -0 "$DMG_ASSETS_PID" 2>/dev/null; then
+    kill "$DMG_ASSETS_PID" 2>/dev/null || true
+    wait "$DMG_ASSETS_PID" 2>/dev/null || true
+  fi
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
 
 if [[ -n "$DERIVED_DATA_ARG" ]]; then
   mkdir -p "$DERIVED_DATA_ARG"
@@ -127,7 +140,8 @@ fi
 
 ARCHIVE_PATH="$WORK_DIR/Klip.xcarchive"
 STAGING_DIR="$WORK_DIR/dmg-staging"
-mkdir -p "$STAGING_DIR"
+DMG_ASSETS_DIR="$WORK_DIR/dmg-assets"
+mkdir -p "$STAGING_DIR" "$DMG_ASSETS_DIR"
 
 if [[ "$SKIP_TESTS" -eq 0 ]]; then
   echo "==> Running unit tests (KlipTests)..."
@@ -198,6 +212,12 @@ sign_app_bundle() {
     --preserve-metadata=entitlements --sign "$identity" "$app_bundle"
 }
 
+echo "==> Generating Retina DMG background assets in parallel with archive..."
+swift "$ROOT_DIR/scripts/generate-dmg-assets.swift" \
+  --output-dir "$DMG_ASSETS_DIR" \
+  --version "$VERSION" > "$WORK_DIR/dmg-assets.log" 2>&1 &
+DMG_ASSETS_PID=$!
+
 echo "==> Archiving Klip v${VERSION} (build ${BUILD_NUMBER}, signing: ${SIGNING_MODE})..."
 xcodebuild archive \
   -project Klip.xcodeproj \
@@ -264,11 +284,28 @@ DMG_NAME="Klip-${VERSION}.dmg"
 DMG_PATH="$OUTPUT_DIR/$DMG_NAME"
 rm -f "$DMG_PATH"
 
-echo "==> Creating $DMG_PATH..."
-"$ROOT_DIR/scripts/create-dmg.sh" \
-  --app "$STAGING_DIR/Klip.app" \
-  --output "$DMG_PATH" \
+if [[ -n "$DMG_ASSETS_PID" ]]; then
+  if ! wait "$DMG_ASSETS_PID"; then
+    cat "$WORK_DIR/dmg-assets.log" >&2 || true
+    echo "Error: parallel DMG background asset generation failed" >&2
+    exit 1
+  fi
+  DMG_ASSETS_PID=""
+  cat "$WORK_DIR/dmg-assets.log"
+fi
+
+CREATE_DMG_ARGS=(
+  --app "$STAGING_DIR/Klip.app"
+  --output "$DMG_PATH"
   --version "$VERSION"
+  --background "$DMG_ASSETS_DIR/background.tiff"
+)
+if [[ "$FAST_DMG" -eq 1 ]]; then
+  CREATE_DMG_ARGS+=(--fast)
+fi
+
+echo "==> Creating $DMG_PATH..."
+"$ROOT_DIR/scripts/create-dmg.sh" "${CREATE_DMG_ARGS[@]}"
 
 if [[ "$SIGNING_MODE" == "developer-id" ]]; then
   codesign --force --timestamp ${CODESIGN_KEYCHAIN_ARGS[@]+"${CODESIGN_KEYCHAIN_ARGS[@]}"} \

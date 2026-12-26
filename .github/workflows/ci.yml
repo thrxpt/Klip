@@ -118,6 +118,7 @@ jobs:
             --build-number "${{ github.run_number }}" \
             --output-dir build/ci \
             --skip-tests \
+            --fast-dmg \
             --derived-data-path "${RUNNER_TEMP}/DerivedData" \
             --cloned-source-packages-path "${RUNNER_TEMP}/SourcePackages"
 
