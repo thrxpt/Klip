@@ -123,20 +123,44 @@ jobs:
           fi
           python3 ./scripts/next-version.py "${ARGS[@]}" >/dev/null
 
-  release:
+  test:
+    needs: plan
+    if: needs.plan.outputs.should_release == 'true'
+    runs-on: xcode-27
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Select Xcode
+        run: ./scripts/select-xcode.sh
+
+      - name: Run unit tests (KlipTests)
+        run: |
+          xcodebuild test \
+            -project Klip.xcodeproj \
+            -scheme Klip \
+            -destination 'platform=macOS' \
+            -only-testing:KlipTests \
+            -derivedDataPath "${RUNNER_TEMP}/DerivedData" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" \
+            ENABLE_PREVIEWS=NO
+
+  build:
     needs: plan
     if: needs.plan.outputs.should_release == 'true'
     runs-on: xcode-27
     permissions:
       contents: write
-    concurrency:
-      group: release-${{ needs.plan.outputs.tag }}
-      cancel-in-progress: false
+    outputs:
+      signing_mode: ${{ steps.signing.outputs.signing_mode }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+      appcast_status: ${{ steps.appcast.outputs.status }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
       - name: Select Xcode
         run: ./scripts/select-xcode.sh
@@ -203,7 +227,7 @@ jobs:
           echo "keychain_path=${KEYCHAIN_PATH}" >> "$GITHUB_OUTPUT"
           echo "Configured release signing mode: ${SIGNING_MODE}"
 
-      - name: Build, test, and package DMG
+      - name: Build and package DMG
         id: build
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -222,7 +246,8 @@ jobs:
           fi
           ./scripts/release.sh "$VERSION" \
             --build-number "$BUILD_NUMBER" \
-            --output-dir build/release
+            --output-dir build/release \
+            --skip-tests
           echo "sha256=$(awk '{print $1}' build/release/SHA256SUMS.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Prepare release notes
@@ -363,6 +388,45 @@ jobs:
             --previous-appcast-url "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/appcast.xml"
           echo "status=published" >> "$GITHUB_OUTPUT"
 
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: klip-release-artifacts
+          path: |
+            build/release/Klip-${{ needs.plan.outputs.version }}.dmg
+            build/release/SHA256SUMS.txt
+            build/release/RELEASE_NOTES.md
+            build/release/appcast*.xml
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+        run: |
+          if [[ -n "$KEYCHAIN_PATH" && -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
+            rm -f "$KEYCHAIN_PATH"
+          fi
+          rm -f "${RUNNER_TEMP}/signing-cert.p12"
+
+  publish:
+    needs: [plan, test, build]
+    if: needs.plan.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.plan.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: klip-release-artifacts
+          path: build/release
+
       - name: Publish GitHub Release
         id: publish
         env:
@@ -456,10 +520,10 @@ jobs:
           BUMP_REASON: ${{ needs.plan.outputs.bump_reason }}
           IS_DRAFT: ${{ needs.plan.outputs.is_draft }}
           IS_PRERELEASE: ${{ needs.plan.outputs.is_prerelease }}
-          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
-          SHA256: ${{ steps.build.outputs.sha256 }}
+          SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
           RELEASE_URL: ${{ steps.publish.outputs.url }}
-          APPCAST_STATUS: ${{ steps.appcast.outputs.status }}
+          APPCAST_STATUS: ${{ needs.build.outputs.appcast_status }}
           HOMEBREW_STATUS: ${{ steps.homebrew.outputs.status }}
           JOB_STATUS: ${{ job.status }}
         run: |
@@ -488,14 +552,3 @@ jobs:
             echo "| Sparkle appcast | ${APPCAST_STATUS:-$SKIP_REASON} |"
             echo "| Homebrew tap | ${HOMEBREW_STATUS:-$SKIP_REASON} |"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Clean up temporary signing keychain
-        if: always()
-        env:
-          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
-        run: |
-          if [[ -n "$KEYCHAIN_PATH" && -f "$KEYCHAIN_PATH" ]]; then
-            security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
-            rm -f "$KEYCHAIN_PATH"
-          fi
-          rm -f "${RUNNER_TEMP}/signing-cert.p12"
