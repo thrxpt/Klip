@@ -14,7 +14,118 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      tests: ${{ steps.detect.outputs.tests }}
+      package: ${{ steps.detect.outputs.package }}
+      scripts: ${{ steps.detect.outputs.scripts }}
+    steps:
+      - name: Detect affected jobs
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+
+          event = os.environ["EVENT_NAME"]
+          repo = os.environ["REPO"]
+          gh_out = os.environ["GITHUB_OUTPUT"]
+
+          def write_outputs(tests: bool, package: bool, scripts: bool, reason: str):
+              with open(gh_out, "a", encoding="utf-8") as fh:
+                  fh.write(f"tests={'true' if tests else 'false'}\n")
+                  fh.write(f"package={'true' if package else 'false'}\n")
+                  fh.write(f"scripts={'true' if scripts else 'false'}\n")
+              print(f"changes: tests={tests} package={package} scripts={scripts} ({reason})")
+
+          if event == "workflow_dispatch":
+              write_outputs(True, True, True, "workflow_dispatch runs all jobs")
+              raise SystemExit(0)
+
+          files = []
+          try:
+              if event == "pull_request":
+                  pr = os.environ["PR_NUMBER"]
+                  out = subprocess.check_output(
+                      ["gh", "api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq", ".[].filename"],
+                      text=True,
+                  )
+                  files = [line.strip() for line in out.splitlines() if line.strip()]
+              elif event == "push":
+                  before = os.environ.get("BEFORE_SHA", "")
+                  head = os.environ["HEAD_SHA"]
+                  if before and set(before) != {"0"}:
+                      out = subprocess.check_output(
+                          ["gh", "api", f"repos/{repo}/compare/{before}...{head}", "--jq", ".files[].filename"],
+                          text=True,
+                      )
+                  else:
+                      out = subprocess.check_output(
+                          ["gh", "api", f"repos/{repo}/commits/{head}", "--jq", ".files[].filename"],
+                          text=True,
+                      )
+                  files = [line.strip() for line in out.splitlines() if line.strip()]
+          except Exception as exc:
+              write_outputs(True, True, True, f"fallback after API error: {exc}")
+              raise SystemExit(0)
+
+          if not files or len(files) >= 300:
+              write_outputs(True, True, True, f"fallback for {len(files)} changed files")
+              raise SystemExit(0)
+
+          def is_doc(path: str) -> bool:
+              return path.endswith(".md") or path in {"LICENSE", ".gitignore"} or path.startswith("docs/")
+
+          def is_release_script(path: str) -> bool:
+              return path in {"scripts/next-version.py", ".github/workflows/release.yml"} or path.startswith("scripts/tests/")
+
+          run_tests = False
+          run_package = False
+          run_scripts = False
+          for path in files:
+              if is_doc(path):
+                  continue
+              if is_release_script(path):
+                  run_scripts = True
+                  continue
+              if path.startswith("KlipTests/"):
+                  run_tests = True
+                  continue
+              if path == ".github/workflows/ci.yml":
+                  run_tests = True
+                  run_package = True
+                  run_scripts = True
+                  continue
+              run_tests = True
+              run_package = True
+
+          write_outputs(run_tests, run_package, run_scripts, f"classified {len(files)} file(s)")
+          PY
+
+  script-tests:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.scripts == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Run release script unit tests
+        run: python3 -m unittest discover -s scripts/tests -v
+
   unit-tests:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.tests == 'true' }}
     runs-on: xcode-27
     steps:
       - name: Checkout repository
@@ -83,6 +194,8 @@ jobs:
           key: ${{ steps.dd_cache.outputs.cache-primary-key }}
 
   build-and-package:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.package == 'true' }}
     runs-on: xcode-27
     steps:
       - name: Checkout repository
@@ -159,3 +272,29 @@ jobs:
 
       - name: Smoke test DMG on runner OS
         run: bash build/ci/smoke-test-dmg.sh build/ci/Klip-0.0.0.dmg
+
+  check:
+    name: Check
+    if: ${{ always() }}
+    needs:
+      - changes
+      - script-tests
+      - unit-tests
+      - build-and-package
+      - runtime-smoke-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all applicable jobs to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e '
+            .changes.outputs as $gates
+            | all(to_entries[];
+                .value.result == "success"
+                or (.value.result == "skipped"
+                    and ((.key == "script-tests" and $gates.scripts == "false")
+                      or (.key == "unit-tests" and $gates.tests == "false")
+                      or ((.key == "build-and-package" or .key == "runtime-smoke-test") and $gates.package == "false"))))
+          ' > /dev/null
