@@ -17,6 +17,14 @@ nonisolated enum Delimiter: String, Sendable, Hashable, Codable {
         self == .space ? " " : nil
     }
 
+    /// Return often submits or executes the current input with no safe undo window, so auto-fix stays off for it.
+    var triggersAutoFix: Bool {
+        switch self {
+        case .space, .tab: return true
+        case .returnKey: return false
+        }
+    }
+
     /// Only Space keeps the cursor immediately adjacent inside the same field; Return/Tab may submit or move focus.
     var allowsBackspaceRevert: Bool {
         self == .space
@@ -424,7 +432,8 @@ nonisolated struct TypingSession: Sendable {
     private mutating func handleDelimiter(_ delimiter: Delimiter, in context: InputContext) -> SessionResponse {
         switch state {
         case .composing(let word, let suppressed, let learnedIgnore):
-            guard context.automation == .auto,
+            guard delimiter.triggersAutoFix,
+                  context.automation == .auto,
                   !suppressed,
                   word.integrity == .exact else {
                 state = delimiter == .space ? .committed(word, delimiter, learnedIgnore: learnedIgnore) : .idle
