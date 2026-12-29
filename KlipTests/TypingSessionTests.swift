@@ -227,25 +227,101 @@ struct TypingSessionTests {
         #expect(secondSpace.disposition == .pass)
     }
 
-    @Test func returnAndTabAutoFixResetToIdleSoBackspaceDoesNotCorrupt() {
-        for delimiter in [Delimiter.returnKey, Delimiter.tab] {
-            var settings = KlipSettings.default
-            settings.instantAutoFix = false
-            var session = TypingSession(detector: testDetector, settings: settings)
-            let ctx = enContext()
+    @Test func tabAutoFixResetsToIdleSoBackspaceDoesNotCorrupt() {
+        var settings = KlipSettings.default
+        settings.instantAutoFix = false
+        var session = TypingSession(detector: testDetector, settings: settings)
+        let ctx = enContext()
 
-            for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
-                _ = session.handle(.key(key), in: ctx)
-            }
-
-            let resp = session.handle(.delimiter(delimiter), in: ctx)
-            #expect(resp.disposition == .swallow)
-            #expect(resp.output == [.deleteBackward(6), .insertText("สวัสดี"), .pressDelimiter(delimiter)])
-            #expect(session.state == .idle)
-
-            let afterBackspace = session.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
-            #expect(afterBackspace == .pass)
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            _ = session.handle(.key(key), in: ctx)
         }
+
+        let resp = session.handle(.delimiter(.tab), in: ctx)
+        #expect(resp.disposition == .swallow)
+        #expect(resp.output == [.deleteBackward(6), .insertText("สวัสดี"), .pressDelimiter(.tab)])
+        #expect(session.state == .idle)
+
+        let afterBackspace = session.handle(.backspace, in: ctx.with(activeLayout: .thaiKedmanee))
+        #expect(afterBackspace == .pass)
+    }
+
+    @Test func returnKeySkipsLayoutAutoFixAndResetsSession() {
+        var settings = KlipSettings.default
+        settings.instantAutoFix = false
+        var session = TypingSession(detector: testDetector, settings: settings)
+        let ctx = enContext()
+
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            #expect(session.handle(.key(key), in: ctx).disposition == .pass)
+        }
+
+        let returnResp = session.handle(.delimiter(.returnKey), in: ctx)
+        #expect(returnResp == .pass)
+        #expect(session.state == .idle)
+        #expect(session.handle(.backspace, in: ctx) == .pass)
+        #expect(!session.settings.ignoreList.contains("l;ylfu"))
+
+        for key in TypedKey.typing("l;ylfu", on: .latinQWERTY) {
+            #expect(session.handle(.key(key), in: ctx).disposition == .pass)
+        }
+        let nextSpace = session.handle(.delimiter(.space), in: ctx)
+        #expect(nextSpace.disposition == .swallow)
+        #expect(nextSpace.output == [.deleteBackward(6), .insertText("สวัสดี ")])
+
+        let dogDetector = LayoutDetector(
+            lexicon: SetLexicon(thai: ["สวัสดี"], latin: ["dog"]),
+            segmenter: WhitespaceSegmenter()
+        )
+        var instantSession = TypingSession(detector: dogDetector, settings: .default)
+        let thCtx = InputContext(automation: .auto, secureInput: false, activeLayout: .thaiKedmanee)
+
+        for key in TypedKey.typing("กนเ", on: .thaiKedmanee) {
+            #expect(instantSession.handle(.key(key), in: thCtx).disposition == .pass)
+        }
+        let instantReturn = instantSession.handle(.delimiter(.returnKey), in: thCtx)
+        #expect(instantReturn == .pass)
+        #expect(instantSession.state == .idle)
+
+        for key in TypedKey.typing("กนเ", on: .thaiKedmanee) {
+            #expect(instantSession.handle(.key(key), in: thCtx).disposition == .pass)
+        }
+        let controlSpace = instantSession.handle(.delimiter(.space), in: thCtx)
+        #expect(controlSpace.disposition == .swallow)
+        #expect(controlSpace.output == [.deleteBackward(3), .insertText("dog ")])
+    }
+
+    @Test func returnKeySkipsTypoAutoFixInEnglishAndThai() {
+        var session = TypingSession(detector: testDetector, settings: .default)
+        let enCtx = enContext()
+        let thCtx = InputContext(automation: .auto, secureInput: false, activeLayout: .thaiKedmanee)
+
+        for key in TypedKey.typing("wrold", on: .latinQWERTY) {
+            #expect(session.handle(.key(key), in: enCtx).disposition == .pass)
+        }
+        #expect(session.handle(.delimiter(.returnKey), in: enCtx) == .pass)
+        #expect(session.state == .idle)
+        #expect(!session.settings.ignoreList.contains("wrold"))
+
+        for key in TypedKey.typing("wrold", on: .latinQWERTY) {
+            #expect(session.handle(.key(key), in: enCtx).disposition == .pass)
+        }
+        let enSpace = session.handle(.delimiter(.space), in: enCtx)
+        #expect(enSpace.disposition == .swallow)
+        #expect(enSpace.output == [.deleteBackward(5), .insertText("world ")])
+
+        for key in TypedKey.typing("สัวสดี", on: .thaiKedmanee) {
+            #expect(session.handle(.key(key), in: thCtx).disposition == .pass)
+        }
+        #expect(session.handle(.delimiter(.returnKey), in: thCtx) == .pass)
+        #expect(session.state == .idle)
+
+        for key in TypedKey.typing("สัวสดี", on: .thaiKedmanee) {
+            #expect(session.handle(.key(key), in: thCtx).disposition == .pass)
+        }
+        let thSpace = session.handle(.delimiter(.space), in: thCtx)
+        #expect(thSpace.disposition == .swallow)
+        #expect(thSpace.output == [.deleteBackward(6), .insertText("สวัสดี ")])
     }
 
     @Test func hotkeyTogglesWordOrTriggersSelectionConversion() {
