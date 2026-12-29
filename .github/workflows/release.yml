@@ -477,6 +477,7 @@ jobs:
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.plan.outputs.version }}
           TAG: ${{ needs.plan.outputs.tag }}
           IS_PRERELEASE: ${{ needs.plan.outputs.is_prerelease }}
@@ -488,9 +489,10 @@ jobs:
             RELEASE_ASSETS+=("build/release/appcast.xml")
           fi
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${RELEASE_ASSETS[@]}" --clobber
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${RELEASE_ASSETS[@]}" --repo "$GH_REPO" --clobber
             gh release edit "$TAG" \
+              --repo "$GH_REPO" \
               --title "Klip ${TAG}" \
               --notes-file build/release/RELEASE_NOTES.md \
               --prerelease="$IS_PRERELEASE" \
@@ -498,6 +500,7 @@ jobs:
           else
             gh release create "$TAG" \
               "${RELEASE_ASSETS[@]}" \
+              --repo "$GH_REPO" \
               --target "$GITHUB_SHA" \
               --title "Klip ${TAG}" \
               --notes-file build/release/RELEASE_NOTES.md \
@@ -505,7 +508,7 @@ jobs:
               --draft="$IS_DRAFT"
           fi
 
-          RELEASE_URL="$(gh release view "$TAG" --json url --jq '.url')"
+          RELEASE_URL="$(gh release view "$TAG" --repo "$GH_REPO" --json url --jq '.url')"
           echo "url=${RELEASE_URL}" >> "$GITHUB_OUTPUT"
 
       - name: Update Homebrew tap
